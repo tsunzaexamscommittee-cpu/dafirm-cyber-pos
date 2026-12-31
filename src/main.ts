@@ -443,9 +443,9 @@ function renderPosView(): string {
     const matchCat = state.selectedCategory === 'all' || item.category === state.selectedCategory;
     const matchQ =
       !q ||
-      item.name.toLowerCase().includes(q) ||
-      item.sku.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q);
+      (item.name || '').toLowerCase().includes(q) ||
+      (item.sku || '').toLowerCase().includes(q) ||
+      (item.category || '').toLowerCase().includes(q);
     return matchGroup && matchCat && matchQ;
   });
 
@@ -693,9 +693,9 @@ function renderServicesView(): string {
       state.serviceCategoryFilter === 'all' || item.category === state.serviceCategoryFilter;
     const matchQ =
       !q ||
-      item.name.toLowerCase().includes(q) ||
-      item.sku.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q);
+      (item.name || '').toLowerCase().includes(q) ||
+      (item.sku || '').toLowerCase().includes(q) ||
+      (item.category || '').toLowerCase().includes(q);
     return matchCat && matchQ;
   });
 
@@ -812,7 +812,7 @@ function renderStockView(): string {
 
   const list = allProducts.filter((item) => {
     const matchQ =
-      !q || item.name.toLowerCase().includes(q) || item.sku.toLowerCase().includes(q);
+      !q || (item.name || '').toLowerCase().includes(q) || (item.sku || '').toLowerCase().includes(q);
     const matchFilter =
       state.stockFilter === 'all' ||
       (state.stockFilter === 'low_stock' && item.stock_qty <= item.low_stock_threshold) ||
@@ -917,7 +917,14 @@ function renderStockView(): string {
           <tbody class="divide-y divide-slate-100">
             ${
               list.length === 0
-                ? `<tr><td colspan="${isAdmin() ? 6 : 5}" class="px-4 py-8 text-center text-slate-500">No stock items match this filter.</td></tr>`
+                ? `<tr><td colspan="${isAdmin() ? 6 : 5}" class="px-4 py-8 text-center text-slate-500">
+                     <div>No stock items match this filter.</div>
+                     ${
+                       state.stockFilter !== 'all' || state.stockSearch
+                         ? `<button id="reset-stock-filters-btn" class="mt-2 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold cursor-pointer">Show All Stock (${allProducts.length})</button>`
+                         : ''
+                     }
+                   </td></tr>`
                 : list
                     .map((item) => {
                       const isLow = item.stock_qty <= item.low_stock_threshold;
@@ -2136,6 +2143,13 @@ function bindEvents() {
     state.userEmail = '';
     state.userRole = 'staff';
     state.activeTab = 'pos';
+    state.posGroup = 'all';
+    state.selectedCategory = 'all';
+    state.searchQuery = '';
+    state.serviceCategoryFilter = 'all';
+    state.serviceSearch = '';
+    state.stockFilter = 'all';
+    state.stockSearch = '';
     state.cart = [];
     state.discount = 0;
     state.modal = null;
@@ -2282,6 +2296,12 @@ function bindEvents() {
       state.stockFilter = btn.dataset.stockFilter as AppState['stockFilter'];
       render();
     });
+  });
+
+  document.getElementById('reset-stock-filters-btn')?.addEventListener('click', () => {
+    state.stockFilter = 'all';
+    state.stockSearch = '';
+    render();
   });
 
   // Shared Edit / Delete / Restock buttons
