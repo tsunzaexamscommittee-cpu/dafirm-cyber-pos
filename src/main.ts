@@ -407,7 +407,7 @@ function renderHeader(): string {
           ${navBtn('services', 'Services', 'sparkles')}
           ${navBtn('stock', 'Stock', 'package', lowStockCount, 'bg-amber-500')}
           ${navBtn('jobs', 'Jobs', 'briefcase', activeJobsCount, 'bg-indigo-600')}
-          ${navBtn('reports', 'Reports', 'bar-chart-3')}
+          ${isAdmin() ? navBtn('reports', 'Reports', 'bar-chart-3') : ''}
           ${isAdmin() ? navBtn('settings', 'Settings', 'settings') : ''}
         </nav>
 
@@ -2078,7 +2078,7 @@ function render() {
   } else if (state.activeTab === 'jobs') {
     body = renderJobsView();
   } else if (state.activeTab === 'reports') {
-    body = renderReportsView();
+    body = isAdmin() ? renderReportsView() : renderPosView();
   } else if (state.activeTab === 'settings') {
     body = isAdmin() ? renderSettingsView() : renderPosView();
   }
