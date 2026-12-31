@@ -190,8 +190,11 @@ export class PosRepository {
         .update(payload)
         .eq('id', settings.id)
         .select()
-        .single();
+        .maybeSingle();
       if (error) throw new Error(error.message);
+      if (!data) {
+        throw new Error('Could not save settings. Make sure you are signed in as an Admin.');
+      }
       return data as ShopSettings;
     } else {
       const { data, error } = await supabase
