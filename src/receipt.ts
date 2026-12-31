@@ -1,6 +1,26 @@
 import type { ReorderLine, Sale, ShopSettings } from './types';
 import { escapeHtml, formatDateTime, formatKES } from './utils';
 
+const LOGO_URL = '/logo.jpeg';
+
+function triggerPrintAfterImages(container: HTMLElement): void {
+  const imgs = Array.from(container.querySelectorAll('img'));
+  if (imgs.length === 0) {
+    window.print();
+    return;
+  }
+  Promise.all(
+    imgs.map(
+      (img) =>
+        new Promise<void>((resolve) => {
+          if (img.complete) return resolve();
+          img.onload = () => resolve();
+          img.onerror = () => resolve();
+        })
+    )
+  ).then(() => window.print());
+}
+
 export function renderReceiptHtml(sale: Sale, settings: ShopSettings): string {
   const mpesaInfo =
     settings.mpesa_number
@@ -29,7 +49,9 @@ export function renderReceiptHtml(sale: Sale, settings: ShopSettings): string {
   return `
     <div style="width:100%; max-width:300px; margin:0 auto; font-family:'Courier New', Courier, monospace; font-size:12px; color:#000;">
       <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:8px; margin-bottom:8px;">
-        <div style="font-size:16px; font-weight:700; text-transform:uppercase;">${escapeHtml(settings.shop_name)}</div>
+        <img src="${LOGO_URL}" alt="${escapeHtml(settings.shop_name)} Logo"
+          style="max-width:170px; max-height:68px; width:auto; height:auto; object-fit:contain; margin:0 auto 6px; display:block;" />
+        <div style="font-size:15px; font-weight:700; text-transform:uppercase;">${escapeHtml(settings.shop_name)}</div>
         <div style="font-size:10px; margin-top:2px;">${escapeHtml(settings.tagline)}</div>
         <div style="font-size:11px; margin-top:3px;">${escapeHtml(settings.location)}</div>
         <div style="font-size:11px;">Tel: ${escapeHtml(settings.phone)}</div>
@@ -105,7 +127,7 @@ export function renderReceiptHtml(sale: Sale, settings: ShopSettings): string {
 
       <div style="text-align:center; border-top:1px dashed #000; margin-top:10px; padding-top:8px; font-size:11px;">
         <div>${escapeHtml(settings.receipt_footer)}</div>
-        <div style="font-size:10px; margin-top:4px;">Powered by Cyber &amp; Stationery POS</div>
+        <div style="font-size:10px; margin-top:4px;">Dafirm Cyber POS</div>
       </div>
     </div>
   `;
@@ -115,7 +137,7 @@ export function printReceipt(sale: Sale, settings: ShopSettings): void {
   const container = document.getElementById('receipt-print-area');
   if (!container) return;
   container.innerHTML = renderReceiptHtml(sale, settings);
-  window.print();
+  triggerPrintAfterImages(container);
 }
 
 export function renderReorderListHtml(
@@ -150,9 +172,11 @@ export function renderReorderListHtml(
   return `
     <div style="width:100%; max-width:300px; margin:0 auto; font-family:'Courier New', Courier, monospace; font-size:12px; color:#000;">
       <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:8px; margin-bottom:8px;">
-        <div style="font-size:15px; font-weight:700; text-transform:uppercase;">${escapeHtml(settings.shop_name)}</div>
-        <div style="font-size:12px; font-weight:700; margin-top:4px;">LOW-STOCK RESTOCK ORDER</div>
-        <div style="font-size:11px; margin-top:2px;">${escapeHtml(settings.location)} | ${escapeHtml(settings.phone)}</div>
+        <img src="${LOGO_URL}" alt="${escapeHtml(settings.shop_name)} Logo"
+          style="max-width:170px; max-height:68px; width:auto; height:auto; object-fit:contain; margin:0 auto 6px; display:block;" />
+        <div style="font-size:14px; font-weight:700; text-transform:uppercase;">${escapeHtml(settings.shop_name)}</div>
+        <div style="font-size:12px; font-weight:700; margin-top:4px; padding:2px 6px; border:1px solid #000; display:inline-block;">STOCK ORDER DOCUMENT</div>
+        <div style="font-size:11px; margin-top:4px;">${escapeHtml(settings.location)} | ${escapeHtml(settings.phone)}</div>
       </div>
 
       <div style="font-size:11px; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:8px;">
@@ -197,5 +221,5 @@ export function printReorderList(
   const container = document.getElementById('receipt-print-area');
   if (!container) return;
   container.innerHTML = renderReorderListHtml(lines, settings, requestedBy, includeCosts);
-  window.print();
+  triggerPrintAfterImages(container);
 }

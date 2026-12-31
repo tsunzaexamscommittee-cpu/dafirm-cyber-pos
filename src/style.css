@@ -6,6 +6,10 @@
   }
 }
 
+.dafirm-accent-bar {
+  background: linear-gradient(90deg, #00b4d8 0%, #0b3d91 55%, #f95738 100%);
+}
+
 /* Subtle custom scrollbars for POS catalog and cart */
 ::-webkit-scrollbar {
   width: 6px;
@@ -22,7 +26,7 @@
   background: #94a3b8;
 }
 
-/* Thermal 80mm Receipt Print Styles */
+/* Thermal 80mm Receipt & Order Document Print Styles */
 @media print {
   @page {
     size: 80mm auto;
@@ -42,5 +46,9 @@
     font-size: 12px;
     line-height: 1.35;
     color: #000;
+  }
+  #receipt-print-area img {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
   }
 }

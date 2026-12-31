@@ -326,40 +326,39 @@ function openReorderListModal() {
 // ============================================================================
 function renderAuthScreen(): string {
   return `
-    <div class="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-slate-800 to-emerald-950 p-4">
-      <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl p-8 border border-slate-200">
-        <div class="flex items-center gap-3 mb-6">
-          <div class="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-lg shadow-emerald-600/30">
-            <i data-lucide="monitor-smartphone" class="w-6 h-6"></i>
+    <div class="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-950 via-blue-950 to-sky-950 p-4">
+      <div class="w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
+        <div class="h-1.5 dafirm-accent-bar"></div>
+        <div class="p-8">
+          <div class="text-center mb-6">
+            <img src="/logo.jpeg" alt="Dafirm Cyber Logo"
+              class="h-20 w-auto mx-auto object-contain mb-3" />
+            <p class="text-xs font-semibold uppercase tracking-wider text-sky-700">POS &amp; Stationery Management</p>
           </div>
-          <div>
-            <h1 class="text-xl font-bold text-slate-900">Dafirm Cyber &amp; Stationery POS</h1>
-            <p class="text-xs text-slate-500">Connected to Supabase Cloud Database</p>
-          </div>
+
+          <form id="auth-form" class="space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Username or Email</label>
+              <input name="email" type="text" required placeholder="e.g. cashier or admin@yourcyber.co.ke"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-200 outline-none text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Password</label>
+              <input name="password" type="password" required minlength="6" placeholder="Enter password"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-sky-500 focus:ring-2 focus:ring-sky-200 outline-none text-sm" />
+            </div>
+            <div class="pt-2">
+              <button type="submit"
+                class="w-full bg-gradient-to-r from-blue-700 to-sky-600 hover:from-blue-800 hover:to-sky-700 text-white font-bold py-2.5 rounded-xl shadow-md shadow-sky-600/20 transition cursor-pointer">
+                Sign In
+              </button>
+            </div>
+          </form>
+
+          <p class="text-xs text-slate-500 mt-5 text-center leading-relaxed">
+            Authorized staff only. Contact your shop Admin if you need login credentials.
+          </p>
         </div>
-
-        <form id="auth-form" class="space-y-4">
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Username or Email</label>
-            <input name="email" type="text" required placeholder="e.g. cashier or admin@yourcyber.co.ke"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none text-sm" />
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Password</label>
-            <input name="password" type="password" required minlength="6" placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none text-sm" />
-          </div>
-          <div class="pt-2">
-            <button type="submit"
-              class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-xl transition cursor-pointer">
-              Sign In
-            </button>
-          </div>
-        </form>
-
-        <p class="text-xs text-slate-500 mt-5 leading-relaxed">
-          Authorized staff only. Contact your shop Admin if you need login credentials.
-        </p>
       </div>
     </div>
   `;
@@ -373,20 +372,20 @@ function renderHeader(): string {
     (j) => j.status === 'pending' || j.status === 'in_progress' || j.status === 'ready'
   ).length;
 
-  const navBtn = (tab: TabKey, label: string, icon: string, badge?: number, badgeColor = 'bg-rose-500') => {
+  const navBtn = (tab: TabKey, label: string, icon: string, badge?: number, badgeColor = 'bg-orange-500') => {
     const active = state.activeTab === tab;
     return `
       <button data-nav="${tab}" class="relative flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
         active
-          ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/20'
-          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          ? 'bg-gradient-to-r from-blue-700 to-sky-600 text-white shadow-sm shadow-sky-600/25'
+          : 'text-slate-600 hover:bg-sky-50 hover:text-blue-900'
       }">
         <i data-lucide="${icon}" class="w-4 h-4"></i>
         <span class="hidden md:inline">${label}</span>
         ${
           badge && badge > 0
             ? `<span class="ml-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full ${
-                active ? 'bg-white text-emerald-700' : `${badgeColor} text-white`
+                active ? 'bg-white text-blue-800' : `${badgeColor} text-white`
               }">${badge}</span>`
             : ''
         }
@@ -395,22 +394,22 @@ function renderHeader(): string {
   };
 
   return `
-    <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-2.5">
-      <div class="max-w-[1600px] mx-auto flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2.5 min-w-0">
-          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shrink-0 shadow-sm">
-            <i data-lucide="printer" class="w-5 h-5"></i>
-          </div>
-          <div class="min-w-0">
-            <h1 class="text-sm sm:text-base font-bold text-slate-900 truncate">${escapeHtml(state.settings.shop_name)}</h1>
+    <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
+      <div class="h-1 dafirm-accent-bar"></div>
+      <div class="max-w-[1600px] mx-auto px-4 py-2 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-3 min-w-0">
+          <img src="/logo.jpeg" alt="Dafirm Cyber Logo"
+            class="h-10 w-auto object-contain shrink-0 rounded-lg" />
+          <div class="min-w-0 hidden sm:block">
+            <h1 class="text-sm font-extrabold text-slate-900 truncate tracking-tight">${escapeHtml(state.settings.shop_name)}</h1>
             <div class="flex items-center gap-2 text-[11px] text-slate-500">
               <span class="inline-flex items-center gap-1 font-medium ${
-                isSupabaseConfigured ? 'text-emerald-700' : 'text-amber-700'
+                isSupabaseConfigured ? 'text-sky-700' : 'text-amber-700'
               }">
                 <span class="w-1.5 h-1.5 rounded-full ${
-                  isSupabaseConfigured ? 'bg-emerald-500' : 'bg-amber-500'
+                  isSupabaseConfigured ? 'bg-sky-500' : 'bg-amber-500'
                 }"></span>
-                ${isSupabaseConfigured ? 'Supabase Live' : 'Local Demo Mode'}
+                ${isSupabaseConfigured ? 'Live' : 'Demo'}
               </span>
               <span class="hidden xl:inline">&bull;</span>
               <span class="hidden xl:inline font-medium text-slate-600">M-Pesa ${escapeHtml(
@@ -693,7 +692,7 @@ function renderPosView(): string {
           </div>
 
           <button id="checkout-btn" ${state.cart.length === 0 ? 'disabled' : ''}
-            class="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-bold text-sm shadow-md shadow-emerald-600/20 transition flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed">
+            class="w-full py-3.5 rounded-xl bg-gradient-to-r from-blue-700 to-sky-600 hover:from-blue-800 hover:to-sky-700 disabled:from-slate-300 disabled:to-slate-300 text-white font-bold text-sm shadow-md shadow-sky-600/20 transition flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed">
             <i data-lucide="wallet" class="w-4 h-4"></i>
             <span>Charge ${formatKES(total)}</span>
           </button>
@@ -1315,15 +1314,18 @@ function renderModal(): string {
     return `
       <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
         <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
-          <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-amber-50/70">
-            <div>
-              <h3 class="font-bold text-slate-900 flex items-center gap-2">
-                <i data-lucide="clipboard-list" class="w-5 h-5 text-amber-600"></i>
-                <span>Low-Stock Restock Order List</span>
-              </h3>
-              <p class="text-xs text-slate-600">Review quantities below, then Print, Download CSV, or Copy for WhatsApp supplier ordering.</p>
+          <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-gradient-to-r from-sky-50 via-white to-orange-50/70">
+            <div class="flex items-center gap-3">
+              <img src="/logo.jpeg" alt="Dafirm Cyber Logo" class="h-10 w-auto object-contain rounded-lg" />
+              <div>
+                <h3 class="font-bold text-slate-900 flex items-center gap-1.5">
+                  <i data-lucide="clipboard-list" class="w-4 h-4 text-orange-600"></i>
+                  <span>Stock Order Document</span>
+                </h3>
+                <p class="text-xs text-slate-600">Review quantities below, then Print, Download CSV, or Copy for WhatsApp.</p>
+              </div>
             </div>
-            <button data-close-modal class="p-1.5 rounded-lg hover:bg-amber-100 text-slate-500 cursor-pointer"><i data-lucide="x" class="w-4 h-4"></i></button>
+            <button data-close-modal class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500 cursor-pointer"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
 
           <div class="p-5 overflow-y-auto space-y-4">
