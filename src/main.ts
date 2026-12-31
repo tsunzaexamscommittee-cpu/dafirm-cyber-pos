@@ -93,8 +93,8 @@ const state: AppState = {
   isAuthenticated: !isSupabaseConfigured,
   userId: isSupabaseConfigured ? '' : 'demo-user',
   userEmail: isSupabaseConfigured ? '' : 'demo@karibucyber.co.ke',
-  userRole: 'admin',
-  cashierName: localStorage.getItem('cyberpos_cashier_name') || 'Admin',
+  userRole: isSupabaseConfigured ? 'staff' : 'admin',
+  cashierName: localStorage.getItem('cyberpos_cashier_name') || 'Staff',
   activeTab: 'pos',
   settings: DEFAULT_SETTINGS,
   catalog: [],
@@ -408,11 +408,11 @@ function renderHeader(): string {
           ${navBtn('stock', 'Stock', 'package', lowStockCount, 'bg-amber-500')}
           ${navBtn('jobs', 'Jobs', 'briefcase', activeJobsCount, 'bg-indigo-600')}
           ${navBtn('reports', 'Reports', 'bar-chart-3')}
-          ${navBtn('settings', 'Settings', 'settings')}
+          ${isAdmin() ? navBtn('settings', 'Settings', 'settings') : ''}
         </nav>
 
-        <div class="hidden lg:flex items-center gap-2.5 pl-2 border-l border-slate-200">
-          <div class="text-right">
+        <div class="flex items-center gap-2 pl-2 border-l border-slate-200">
+          <div class="hidden sm:block text-right">
             <div class="flex items-center justify-end gap-1.5">
               <span class="text-xs font-semibold text-slate-800">${escapeHtml(state.cashierName)}</span>
               <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase ${
@@ -2073,7 +2073,7 @@ function render() {
   } else if (state.activeTab === 'reports') {
     body = renderReportsView();
   } else if (state.activeTab === 'settings') {
-    body = renderSettingsView();
+    body = isAdmin() ? renderSettingsView() : renderPosView();
   }
 
   root.innerHTML = `
@@ -2132,6 +2132,13 @@ function bindEvents() {
   document.getElementById('signout-btn')?.addEventListener('click', async () => {
     await repo.signOut();
     state.isAuthenticated = false;
+    state.userId = '';
+    state.userEmail = '';
+    state.userRole = 'staff';
+    state.activeTab = 'pos';
+    state.cart = [];
+    state.discount = 0;
+    state.modal = null;
     render();
   });
 
