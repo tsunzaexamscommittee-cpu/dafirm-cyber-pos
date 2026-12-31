@@ -4,6 +4,55 @@ export type PaymentMethod = 'cash' | 'mpesa' | 'split';
 export type SaleStatus = 'completed' | 'voided';
 export type JobStatus = 'pending' | 'in_progress' | 'ready' | 'collected' | 'cancelled';
 export type UserRole = 'admin' | 'staff';
+export type ReportInterval = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'annual' | 'all';
+export type ExpensePaymentMethod = 'cash' | 'mpesa' | 'bank';
+export type ExpenseCategory =
+  | 'utilities'
+  | 'internet'
+  | 'rent'
+  | 'supplies'
+  | 'printing_consumables'
+  | 'salaries'
+  | 'maintenance'
+  | 'transport'
+  | 'other';
+
+export interface ExpenseCategoryMeta {
+  key: ExpenseCategory;
+  label: string;
+  badgeClass: string;
+}
+
+export const EXPENSE_CATEGORIES: ExpenseCategoryMeta[] = [
+  { key: 'utilities', label: 'Electricity / KPLC & Water', badgeClass: 'bg-amber-50 text-amber-800 border-amber-200' },
+  { key: 'internet', label: 'Internet / Wi-Fi Fiber', badgeClass: 'bg-sky-50 text-sky-800 border-sky-200' },
+  { key: 'rent', label: 'Shop Rent', badgeClass: 'bg-purple-50 text-purple-800 border-purple-200' },
+  { key: 'printing_consumables', label: 'Toner, Ink & Print Paper', badgeClass: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
+  { key: 'supplies', label: 'Stationery Restock / Supplies', badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  { key: 'salaries', label: 'Staff Salaries & Wages', badgeClass: 'bg-pink-50 text-pink-800 border-pink-200' },
+  { key: 'maintenance', label: 'Printer / PC Repairs', badgeClass: 'bg-orange-50 text-orange-800 border-orange-200' },
+  { key: 'transport', label: 'Transport & Delivery', badgeClass: 'bg-teal-50 text-teal-800 border-teal-200' },
+  { key: 'other', label: 'Petty Cash / Other Bills', badgeClass: 'bg-slate-100 text-slate-700 border-slate-200' },
+];
+
+export const EXPENSE_CATEGORY_MAP: Record<ExpenseCategory, ExpenseCategoryMeta> = Object.fromEntries(
+  EXPENSE_CATEGORIES.map((c) => [c.key, c])
+) as Record<ExpenseCategory, ExpenseCategoryMeta>;
+
+export interface Expense {
+  id: string;
+  expense_no: string;
+  title: string;
+  category: ExpenseCategory;
+  amount: number;
+  payment_method: ExpensePaymentMethod;
+  mpesa_code?: string | null;
+  paid_to?: string | null;
+  recorded_by: string;
+  notes?: string | null;
+  expense_date: string;
+  created_at: string;
+}
 
 export interface StaffProfile {
   id: string;

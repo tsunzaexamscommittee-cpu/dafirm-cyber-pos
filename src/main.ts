@@ -1,17 +1,22 @@
-import './style.css';
+﻿import './style.css';
 import { createIcons, icons } from 'lucide';
 import { repo } from './store';
 import { isSupabaseConfigured } from './supabaseClient';
 import {
   CATEGORIES,
   CATEGORY_MAP,
+  EXPENSE_CATEGORIES,
   type CartLine,
   type CatalogItem,
   type CategoryKey,
+  type Expense,
+  type ExpenseCategory,
+  type ExpensePaymentMethod,
   type JobOrder,
   type JobStatus,
   type PaymentMethod,
   type ReorderLine,
+  type ReportInterval,
   type Sale,
   type ShopSettings,
   type StaffProfile,
@@ -20,16 +25,17 @@ import {
 import { DEFAULT_SETTINGS } from './seedData';
 import {
   escapeHtml,
+  exportExpensesCSV,
   exportReorderListCSV,
   exportSalesCSV,
   formatDateTime,
   formatKES,
   formatReorderWhatsAppText,
-  isSameLocalDay,
 } from './utils';
 import { printReceipt, printReorderList, renderReceiptHtml } from './receipt';
+import { renderAdminReportsView, renderBillsView } from './reportsView';
 
-type TabKey = 'pos' | 'jobs' | 'services' | 'stock' | 'reports' | 'settings';
+type TabKey = 'pos' | 'jobs' | 'services' | 'stock' | 'bills' | 'reports' | 'settings';
 
 interface AppState {
   loading: boolean;
@@ -43,6 +49,7 @@ interface AppState {
   catalog: CatalogItem[];
   sales: Sale[];
   jobs: JobOrder[];
+  expenses: Expense[];
   staffProfiles: StaffProfile[];
 
   // POS Register state
@@ -60,8 +67,12 @@ interface AppState {
   stockFilter: 'all' | 'low_stock' | 'out_of_stock';
   stockSearch: string;
 
+  // Bills tab state
+  billsPeriod: 'today' | 'all';
+  billsSearch: string;
+
   // Reports filter
-  reportPeriod: 'today' | 'all';
+  reportInterval: ReportInterval;
   reportMethod: 'all' | PaymentMethod;
   reportSearch: string;
 
@@ -83,6 +94,7 @@ interface AppState {
     | { type: 'item_form'; item?: CatalogItem; defaultType: 'service' | 'product' }
     | { type: 'restock'; item: CatalogItem }
     | { type: 'reorder_list'; lines: ReorderLine[] }
+    | { type: 'expense_form' }
     | { type: 'job_form' };
 
   toast: { message: string; kind: 'success' | 'error' | 'info' } | null;
@@ -100,6 +112,7 @@ const state: AppState = {
   catalog: [],
   sales: [],
   jobs: [],
+  expenses: [],
   staffProfiles: [],
 
   posGroup: 'all',
@@ -114,7 +127,10 @@ const state: AppState = {
   stockFilter: 'all',
   stockSearch: '',
 
-  reportPeriod: 'today',
+  billsPeriod: 'today',
+  billsSearch: '',
+
+  reportInterval: 'daily',
   reportMethod: 'all',
   reportSearch: '',
 
@@ -147,17 +163,19 @@ async function loadAllData() {
     state.cashierName = profile.full_name || state.cashierName;
     localStorage.setItem('cyberpos_cashier_name', state.cashierName);
 
-    const [settings, catalog, sales, jobs, staffProfiles] = await Promise.all([
+    const [settings, catalog, sales, jobs, expenses, staffProfiles] = await Promise.all([
       repo.getSettings(),
       repo.getCatalog(),
       repo.getSales(),
       repo.getJobOrders(),
+      repo.getExpenses(),
       repo.getStaffProfiles(),
     ]);
     state.settings = settings;
     state.catalog = catalog;
     state.sales = sales;
     state.jobs = jobs;
+    state.expenses = expenses;
     state.staffProfiles = staffProfiles;
   } catch (err) {
     showToast(err instanceof Error ? err.message : 'Failed to load data', 'error');
@@ -328,7 +346,7 @@ function renderAuthScreen(): string {
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Password</label>
-            <input name="password" type="password" required minlength="6" placeholder="••••••••"
+            <input name="password" type="password" required minlength="6" placeholder="â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢"
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none text-sm" />
           </div>
           <div class="pt-2">
@@ -406,6 +424,7 @@ function renderHeader(): string {
           ${navBtn('pos', 'POS', 'shopping-cart')}
           ${navBtn('services', 'Services', 'sparkles')}
           ${navBtn('stock', 'Stock', 'package', lowStockCount, 'bg-amber-500')}
+          ${navBtn('bills', 'Bills', 'receipt-text')}
           ${navBtn('jobs', 'Jobs', 'briefcase', activeJobsCount, 'bg-indigo-600')}
           ${isAdmin() ? navBtn('reports', 'Reports', 'bar-chart-3') : ''}
           ${isAdmin() ? navBtn('settings', 'Settings', 'settings') : ''}
@@ -713,7 +732,7 @@ function renderServicesView(): string {
                 : ''
             }
           </div>
-          <p class="text-xs text-slate-500">All non-stock services offered at your cyber café. ${
+          <p class="text-xs text-slate-500">All non-stock services offered at your cyber cafÃ©. ${
             isAdmin() ? 'Add new services or adjust service rates here.' : 'View current service pricing.'
           }</p>
         </div>
@@ -1116,208 +1135,6 @@ function renderJobsView(): string {
   `;
 }
 
-function renderReportsView(): string {
-  const q = state.reportSearch.trim().toLowerCase();
-  const filteredSales = state.sales.filter((s) => {
-    const matchPeriod = state.reportPeriod === 'all' || isSameLocalDay(s.created_at);
-    const matchMethod = state.reportMethod === 'all' || s.payment_method === state.reportMethod;
-    const matchQ =
-      !q ||
-      s.receipt_no.toLowerCase().includes(q) ||
-      (s.mpesa_code || '').toLowerCase().includes(q) ||
-      (s.customer_name || '').toLowerCase().includes(q);
-    return matchPeriod && matchMethod && matchQ;
-  });
-
-  const validSales = filteredSales.filter((s) => s.status === 'completed');
-  const totalRevenue = validSales.reduce((s, r) => s + r.total, 0);
-  const totalMpesa = validSales.reduce((s, r) => s + r.mpesa_amount, 0);
-  const totalCash = validSales.reduce((s, r) => s + r.cash_amount, 0);
-  const totalCost = validSales.reduce(
-    (s, r) => s + r.items.reduce((isum, it) => isum + it.cost_price * it.quantity, 0),
-    0
-  );
-  const estProfit = Math.max(0, totalRevenue - totalCost);
-
-  const catTotals: Record<CategoryKey, number> = {
-    cyber: 0,
-    printing: 0,
-    graphics: 0,
-    passport: 0,
-    stationery: 0,
-  };
-  for (const s of validSales) {
-    for (const it of s.items) {
-      if (it.category in catTotals) {
-        catTotals[it.category] += it.line_total;
-      }
-    }
-  }
-  const maxCat = Math.max(1, ...Object.values(catTotals));
-
-  return `
-    <div class="max-w-7xl w-full mx-auto p-4 space-y-4">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 class="text-xl font-bold text-slate-900">Sales &amp; Shift Reports</h2>
-          <p class="text-xs text-slate-500">Cash vs M-Pesa reconciliation, department breakdown, and receipt history.</p>
-        </div>
-        <div class="flex items-center gap-2">
-          <div class="inline-flex bg-white border border-slate-200 rounded-xl p-1">
-            <button data-report-period="today" class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              state.reportPeriod === 'today' ? 'bg-slate-900 text-white' : 'text-slate-600'
-            }">Today</button>
-            <button data-report-period="all" class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
-              state.reportPeriod === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600'
-            }">All Time</button>
-          </div>
-          <button id="export-csv-btn"
-            class="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white hover:bg-slate-100 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 cursor-pointer">
-            <i data-lucide="download" class="w-4 h-4"></i>
-            <span>Export CSV</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- KPI Cards -->
-      <div class="grid grid-cols-2 ${isAdmin() ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-3">
-        <div class="bg-white rounded-2xl border border-slate-200 p-4">
-          <div class="text-xs font-semibold text-slate-500">Total Revenue (${validSales.length} sales)</div>
-          <div class="text-2xl font-extrabold text-slate-900 mt-1">${formatKES(totalRevenue)}</div>
-        </div>
-        <div class="bg-white rounded-2xl border border-emerald-200 p-4 bg-emerald-50/30">
-          <div class="text-xs font-semibold text-emerald-700">M-Pesa Collections</div>
-          <div class="text-2xl font-extrabold text-emerald-700 mt-1">${formatKES(totalMpesa)}</div>
-        </div>
-        <div class="bg-white rounded-2xl border border-slate-200 p-4">
-          <div class="text-xs font-semibold text-slate-500">Cash in Drawer</div>
-          <div class="text-2xl font-extrabold text-slate-900 mt-1">${formatKES(totalCash)}</div>
-        </div>
-        ${
-          isAdmin()
-            ? `<div class="bg-white rounded-2xl border border-slate-200 p-4">
-                 <div class="text-xs font-semibold text-slate-500">Est. Gross Profit</div>
-                 <div class="text-2xl font-extrabold text-indigo-700 mt-1">${formatKES(estProfit)}</div>
-               </div>`
-            : ''
-        }
-      </div>
-
-      <!-- Revenue by Department -->
-      <div class="bg-white rounded-2xl border border-slate-200 p-4">
-        <h3 class="text-sm font-bold text-slate-900 mb-3">Revenue by Department</h3>
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-3">
-          ${CATEGORIES.map((cat) => {
-            const val = catTotals[cat.key];
-            const pct = Math.round((val / maxCat) * 100);
-            return `
-              <div class="space-y-1">
-                <div class="flex justify-between text-xs">
-                  <span class="font-semibold text-slate-700">${cat.shortLabel}</span>
-                  <span class="font-bold text-slate-900">${formatKES(val)}</span>
-                </div>
-                <div class="h-2 bg-slate-100 rounded-full overflow-hidden">
-                  <div class="h-full bg-gradient-to-r ${cat.colorClass} rounded-full" style="width:${pct}%"></div>
-                </div>
-              </div>
-            `;
-          }).join('')}
-        </div>
-      </div>
-
-      <!-- Filters + Table -->
-      <div class="flex flex-col sm:flex-row gap-2">
-        <input id="report-search" type="text" value="${escapeHtml(state.reportSearch)}"
-          placeholder="Search receipt #, M-Pesa code, or customer..."
-          class="flex-1 px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-500" />
-        <div class="flex gap-1.5">
-          ${(['all', 'mpesa', 'cash', 'split'] as const)
-            .map((m) => {
-              const active = state.reportMethod === m;
-              return `<button data-report-method="${m}" class="px-3 py-2 rounded-xl text-xs font-semibold border uppercase cursor-pointer ${
-                active
-                  ? 'bg-emerald-600 text-white border-emerald-600'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-              }">${m}</button>`;
-            })
-            .join('')}
-        </div>
-      </div>
-
-      <div class="bg-white rounded-2xl border border-slate-200 overflow-x-auto shadow-xs">
-        <table class="w-full text-left text-sm">
-          <thead class="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-            <tr>
-              <th class="px-4 py-3">Receipt &amp; Time</th>
-              <th class="px-4 py-3">Items</th>
-              <th class="px-4 py-3">Payment</th>
-              <th class="px-4 py-3 text-right">Total</th>
-              <th class="px-4 py-3 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100">
-            ${
-              filteredSales.length === 0
-                ? `<tr><td colspan="5" class="px-4 py-8 text-center text-slate-500">No sales found for this filter.</td></tr>`
-                : filteredSales
-                    .map(
-                      (sale) => `
-                      <tr class="${sale.status === 'voided' ? 'opacity-50 bg-rose-50/30' : 'hover:bg-slate-50/70'}">
-                        <td class="px-4 py-3 whitespace-nowrap">
-                          <div class="font-bold text-slate-900">${escapeHtml(sale.receipt_no)}</div>
-                          <div class="text-[11px] text-slate-500">${formatDateTime(sale.created_at)} &bull; ${escapeHtml(sale.cashier_name)}</div>
-                        </td>
-                        <td class="px-4 py-3">
-                          <div class="text-xs text-slate-800 max-w-md truncate">
-                            ${sale.items.map((i) => `${escapeHtml(i.item_name)} ×${i.quantity}`).join(', ')}
-                          </div>
-                          ${
-                            sale.customer_name
-                              ? `<div class="text-[11px] text-slate-500">Client: ${escapeHtml(sale.customer_name)}</div>`
-                              : ''
-                          }
-                        </td>
-                        <td class="px-4 py-3 whitespace-nowrap">
-                          <span class="px-2 py-0.5 rounded-full text-[11px] font-bold uppercase ${
-                            sale.payment_method === 'mpesa'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : sale.payment_method === 'split'
-                              ? 'bg-indigo-100 text-indigo-800'
-                              : 'bg-slate-100 text-slate-700'
-                          }">${sale.payment_method}</span>
-                          ${
-                            sale.mpesa_code
-                              ? `<div class="text-[11px] font-mono text-slate-600 mt-0.5">${escapeHtml(sale.mpesa_code)}</div>`
-                              : ''
-                          }
-                        </td>
-                        <td class="px-4 py-3 text-right font-extrabold whitespace-nowrap ${
-                          sale.status === 'voided' ? 'line-through text-rose-600' : 'text-slate-900'
-                        }">
-                          ${formatKES(sale.total)}
-                        </td>
-                        <td class="px-4 py-3 text-right whitespace-nowrap">
-                          <button data-preview-sale="${sale.id}" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold mr-1 cursor-pointer">Receipt</button>
-                          ${
-                            sale.status === 'completed' && isAdmin()
-                              ? `<button data-void-sale="${sale.id}" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer">Void</button>`
-                              : sale.status === 'voided'
-                              ? `<span class="text-xs font-semibold text-rose-600">Voided</span>`
-                              : ''
-                          }
-                        </td>
-                      </tr>
-                    `
-                    )
-                    .join('')
-            }
-          </tbody>
-        </table>
-      </div>
-    </div>
-  `;
-}
-
 function renderSettingsView(): string {
   const s = state.settings;
   return `
@@ -1327,7 +1144,7 @@ function renderSettingsView(): string {
           <h2 class="text-xl font-bold text-slate-900">Settings, Staff &amp; Roles</h2>
           <p class="text-xs text-slate-500">
             Signed in as <strong>${escapeHtml(state.userEmail)}</strong>
-            (${isAdmin() ? 'Admin — Full Access' : 'Sales Staff — POS, Restock & Order Lists'})
+            (${isAdmin() ? 'Admin â€” Full Access' : 'Sales Staff â€” POS, Restock & Order Lists'})
           </p>
         </div>
         ${
@@ -1518,7 +1335,7 @@ function renderModal(): string {
                        ${availableToAdd
                          .map(
                            (p) =>
-                             `<option value="${p.id}">${escapeHtml(p.name)} (${escapeHtml(p.sku)}) — In stock: ${p.stock_qty} ${escapeHtml(p.unit)}</option>`
+                             `<option value="${p.id}">${escapeHtml(p.name)} (${escapeHtml(p.sku)}) â€” In stock: ${p.stock_qty} ${escapeHtml(p.unit)}</option>`
                          )
                          .join('')}
                      </select>
@@ -1957,6 +1774,80 @@ function renderModal(): string {
     `;
   }
 
+  if (state.modal.type === 'expense_form') {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    return `
+      <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg border border-slate-200 overflow-hidden">
+          <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-rose-50/70">
+            <h3 class="font-bold text-slate-900">Record Daily Bill / Expense</h3>
+            <button data-close-modal class="p-1.5 rounded-lg hover:bg-rose-100 text-slate-500 cursor-pointer"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+          <form id="expense-form" class="p-5 space-y-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Bill / Expense Description</label>
+              <input name="title" required placeholder="e.g. KPLC Tokens / Safaricom Fiber / Toner Refill / Lunch"
+                class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-rose-500" />
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Category</label>
+                <select name="category" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">
+                  ${EXPENSE_CATEGORIES.map((c) => `<option value="${c.key}">${c.label}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Amount (KSh)</label>
+                <input name="amount" type="number" min="1" step="1" required placeholder="500"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold outline-none focus:border-rose-500" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Payment Method</label>
+                <select name="payment_method" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">
+                  <option value="cash">Cash (Drawer)</option>
+                  <option value="mpesa">M-Pesa</option>
+                  <option value="bank">Bank / Transfer</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">M-Pesa Code</label>
+                <input name="mpesa_code" placeholder="Optional"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono uppercase outline-none focus:border-rose-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Date</label>
+                <input name="expense_date" type="date" value="${todayIso}" required
+                  class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-rose-500" />
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Paid To / Vendor (Optional)</label>
+                <input name="paid_to" placeholder="e.g. KPLC / Safaricom / Supplier"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-rose-500" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Notes (Optional)</label>
+                <input name="notes" placeholder="Receipt # or details"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-rose-500" />
+              </div>
+            </div>
+
+            <div class="flex justify-end gap-2 pt-2">
+              <button type="button" data-close-modal class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-sm font-semibold cursor-pointer">Cancel</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold cursor-pointer">Save Bill</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
   if (state.modal.type === 'job_form') {
     return `
       <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -2075,10 +1966,27 @@ function render() {
     body = renderServicesView();
   } else if (state.activeTab === 'stock') {
     body = renderStockView();
+  } else if (state.activeTab === 'bills') {
+    body = renderBillsView({
+      expenses: state.expenses,
+      period: state.billsPeriod,
+      search: state.billsSearch,
+      isAdmin: isAdmin(),
+    });
   } else if (state.activeTab === 'jobs') {
     body = renderJobsView();
   } else if (state.activeTab === 'reports') {
-    body = isAdmin() ? renderReportsView() : renderPosView();
+    body = isAdmin()
+      ? renderAdminReportsView({
+          sales: state.sales,
+          expenses: state.expenses,
+          catalog: state.catalog,
+          jobs: state.jobs,
+          interval: state.reportInterval,
+          methodFilter: state.reportMethod,
+          search: state.reportSearch,
+        })
+      : renderPosView();
   } else if (state.activeTab === 'settings') {
     body = isAdmin() ? renderSettingsView() : renderPosView();
   }
@@ -2389,10 +2297,46 @@ function bindEvents() {
     });
   });
 
-  // Reports Events
-  document.querySelectorAll<HTMLButtonElement>('[data-report-period]').forEach((btn) => {
+  // Bills Events
+  document.getElementById('open-expense-form-btn')?.addEventListener('click', () => {
+    state.modal = { type: 'expense_form' };
+    render();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-bills-period]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.reportPeriod = btn.dataset.reportPeriod as 'today' | 'all';
+      state.billsPeriod = btn.dataset.billsPeriod as 'today' | 'all';
+      render();
+    });
+  });
+
+  const billsSearch = document.getElementById('bills-search') as HTMLInputElement | null;
+  billsSearch?.addEventListener('input', () => {
+    state.billsSearch = billsSearch.value;
+    render();
+    const next = document.getElementById('bills-search') as HTMLInputElement | null;
+    next?.focus();
+    next?.setSelectionRange(next.value.length, next.value.length);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-delete-expense]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!isAdmin()) return;
+      if (!confirm('Delete this recorded bill?')) return;
+      try {
+        await repo.deleteExpense(btn.dataset.deleteExpense!);
+        state.expenses = await repo.getExpenses();
+        showToast('Bill deleted', 'info');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Delete failed', 'error');
+      }
+    });
+  });
+
+  // Reports Events
+  document.querySelectorAll<HTMLButtonElement>('[data-report-interval]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.reportInterval = btn.dataset.reportInterval as ReportInterval;
       render();
     });
   });
@@ -2416,6 +2360,11 @@ function bindEvents() {
   document.getElementById('export-csv-btn')?.addEventListener('click', () => {
     exportSalesCSV(state.sales);
     showToast('Sales exported to CSV');
+  });
+
+  document.getElementById('export-bills-csv-btn')?.addEventListener('click', () => {
+    exportExpensesCSV(state.expenses);
+    showToast('Bills exported to CSV');
   });
 
   document.querySelectorAll<HTMLButtonElement>('[data-preview-sale]').forEach((btn) => {
@@ -2756,6 +2705,36 @@ function bindEvents() {
       showToast(`Restocked +${qty} units`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Restock failed', 'error');
+    }
+  });
+
+  // Expense / Bill Form (Both Cashier & Admin)
+  const expenseForm = document.getElementById('expense-form') as HTMLFormElement | null;
+  expenseForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(expenseForm);
+    const datePart = String(fd.get('expense_date') || '').trim();
+    const nowTime = new Date().toTimeString().slice(0, 8);
+    const expenseIso = datePart
+      ? new Date(`${datePart}T${nowTime}`).toISOString()
+      : new Date().toISOString();
+    try {
+      await repo.createExpense({
+        title: String(fd.get('title') || '').trim(),
+        category: fd.get('category') as ExpenseCategory,
+        amount: Number(fd.get('amount') || 0),
+        payment_method: fd.get('payment_method') as ExpensePaymentMethod,
+        mpesa_code: String(fd.get('mpesa_code') || '').trim().toUpperCase() || null,
+        paid_to: String(fd.get('paid_to') || '').trim() || null,
+        recorded_by: state.cashierName,
+        notes: String(fd.get('notes') || '').trim() || null,
+        expense_date: expenseIso,
+      });
+      state.expenses = await repo.getExpenses();
+      state.modal = null;
+      showToast('Bill / expense recorded');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to save bill', 'error');
     }
   });
 

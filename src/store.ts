@@ -2,6 +2,7 @@ import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { DEFAULT_SETTINGS, SEED_CATALOG, SEED_JOBS, SEED_SALES } from './seedData';
 import type {
   CatalogItem,
+  Expense,
   JobOrder,
   JobStatus,
   NewSalePayload,
@@ -10,7 +11,7 @@ import type {
   StaffProfile,
   UserRole,
 } from './types';
-import { generateJobNo, generateReceiptNo } from './utils';
+import { generateExpenseNo, generateJobNo, generateReceiptNo } from './utils';
 
 const STORAGE_KEYS = {
   settings: 'cyberpos_settings_v1',
@@ -18,6 +19,7 @@ const STORAGE_KEYS = {
   sales: 'cyberpos_sales_v1',
   jobs: 'cyberpos_jobs_v1',
   staff: 'cyberpos_staff_v1',
+  expenses: 'cyberpos_expenses_v1',
 };
 
 function readLocal<T>(key: string, fallback: T): T {
@@ -323,7 +325,7 @@ export class PosRepository {
   }
 
   // -------------------- Sales --------------------
-  async getSales(limit = 150): Promise<Sale[]> {
+  async getSales(limit = 500): Promise<Sale[]> {
     if (!supabase) {
       return readLocal<Sale[]>(STORAGE_KEYS.sales, SEED_SALES).sort(
         (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -604,6 +606,79 @@ export class PosRepository {
       return;
     }
     const { error } = await supabase.from('job_orders').delete().eq('id', id);
+    if (error) throw new Error(error.message);
+  }
+
+  // -------------------- Bills & Daily Expenses --------------------
+  async getExpenses(limit = 500): Promise<Expense[]> {
+    if (!supabase) {
+      return readLocal<Expense[]>(STORAGE_KEYS.expenses, []).sort(
+        (a, b) => new Date(b.expense_date).getTime() - new Date(a.expense_date).getTime()
+      );
+    }
+
+    const { data, error } = await supabase
+      .from('expenses')
+      .select('*')
+      .order('expense_date', { ascending: false })
+      .limit(limit);
+
+    if (error) throw new Error(`Failed to load bills/expenses: ${error.message}`);
+    return (data ?? []).map((row) => ({
+      ...row,
+      amount: Number(row.amount),
+    })) as Expense[];
+  }
+
+  async createExpense(
+    expense: Omit<Expense, 'id' | 'expense_no' | 'created_at'>
+  ): Promise<Expense> {
+    const expenseNo = generateExpenseNo();
+
+    if (!supabase) {
+      const created: Expense = {
+        ...expense,
+        id: `exp-${Date.now()}`,
+        expense_no: expenseNo,
+        created_at: new Date().toISOString(),
+      };
+      const list = readLocal<Expense[]>(STORAGE_KEYS.expenses, []);
+      list.unshift(created);
+      writeLocal(STORAGE_KEYS.expenses, list);
+      return created;
+    }
+
+    const { data, error } = await supabase
+      .from('expenses')
+      .insert({
+        expense_no: expenseNo,
+        title: expense.title,
+        category: expense.category,
+        amount: expense.amount,
+        payment_method: expense.payment_method,
+        mpesa_code: expense.mpesa_code || null,
+        paid_to: expense.paid_to || null,
+        recorded_by: expense.recorded_by,
+        notes: expense.notes || null,
+        expense_date: expense.expense_date || new Date().toISOString(),
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(`Failed to save bill: ${error.message}`);
+    return {
+      ...data,
+      amount: Number(data.amount),
+    } as Expense;
+  }
+
+  async deleteExpense(id: string): Promise<void> {
+    if (!supabase) {
+      const list = readLocal<Expense[]>(STORAGE_KEYS.expenses, []).filter((e) => e.id !== id);
+      writeLocal(STORAGE_KEYS.expenses, list);
+      return;
+    }
+    const { error } = await supabase.from('expenses').delete().eq('id', id);
     if (error) throw new Error(error.message);
   }
 }
