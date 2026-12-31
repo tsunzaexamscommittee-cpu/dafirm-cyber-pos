@@ -1,6 +1,15 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { DEFAULT_SETTINGS, SEED_CATALOG, SEED_JOBS, SEED_SALES } from './seedData';
-import type { CatalogItem, JobOrder, JobStatus, NewSalePayload, Sale, ShopSettings } from './types';
+import type {
+  CatalogItem,
+  JobOrder,
+  JobStatus,
+  NewSalePayload,
+  Sale,
+  ShopSettings,
+  StaffProfile,
+  UserRole,
+} from './types';
 import { generateJobNo, generateReceiptNo } from './utils';
 
 const STORAGE_KEYS = {
@@ -8,6 +17,7 @@ const STORAGE_KEYS = {
   catalog: 'cyberpos_catalog_v1',
   sales: 'cyberpos_sales_v1',
   jobs: 'cyberpos_jobs_v1',
+  staff: 'cyberpos_staff_v1',
 };
 
 function readLocal<T>(key: string, fallback: T): T {
@@ -48,6 +58,96 @@ export class PosRepository {
   async signOut(): Promise<void> {
     if (!supabase) return;
     await supabase.auth.signOut();
+  }
+
+  // -------------------- Staff Profiles & Roles --------------------
+  async ensureStaffProfile(userId: string, email: string): Promise<StaffProfile> {
+    if (!supabase) {
+      const list = readLocal<StaffProfile[]>(STORAGE_KEYS.staff, [
+        { id: 'demo-user', email: 'demo@karibucyber.co.ke', full_name: 'Admin', role: 'admin' },
+      ]);
+      const existing = list.find((s) => s.id === userId) || list[0];
+      return existing;
+    }
+
+    const { data: existing, error: selErr } = await supabase
+      .from('staff_profiles')
+      .select('*')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (selErr) throw new Error(`Failed to load staff profile: ${selErr.message}`);
+    if (existing) return existing as StaffProfile;
+
+    // Check if any staff profile exists yet; first user becomes admin, others default to staff
+    const { count } = await supabase
+      .from('staff_profiles')
+      .select('id', { count: 'exact', head: true });
+
+    const role: UserRole = !count || count === 0 ? 'admin' : 'staff';
+    const defaultName = email.split('@')[0] || (role === 'admin' ? 'Admin' : 'Sales Staff');
+
+    const { data: created, error: insErr } = await supabase
+      .from('staff_profiles')
+      .insert({
+        id: userId,
+        email,
+        full_name: defaultName,
+        role,
+      })
+      .select()
+      .single();
+
+    if (insErr) throw new Error(`Failed to create staff profile: ${insErr.message}`);
+    return created as StaffProfile;
+  }
+
+  async getStaffProfiles(): Promise<StaffProfile[]> {
+    if (!supabase) {
+      return readLocal<StaffProfile[]>(STORAGE_KEYS.staff, [
+        { id: 'demo-user', email: 'demo@karibucyber.co.ke', full_name: 'Admin', role: 'admin' },
+      ]);
+    }
+    const { data, error } = await supabase
+      .from('staff_profiles')
+      .select('*')
+      .order('created_at', { ascending: true });
+    if (error) throw new Error(`Failed to load staff list: ${error.message}`);
+    return (data ?? []) as StaffProfile[];
+  }
+
+  async updateStaffRole(id: string, role: UserRole): Promise<void> {
+    if (!supabase) {
+      const list = readLocal<StaffProfile[]>(STORAGE_KEYS.staff, []);
+      const found = list.find((s) => s.id === id);
+      if (found) {
+        found.role = role;
+        writeLocal(STORAGE_KEYS.staff, list);
+      }
+      return;
+    }
+    const { error } = await supabase
+      .from('staff_profiles')
+      .update({ role, updated_at: new Date().toISOString() })
+      .eq('id', id);
+    if (error) throw new Error(error.message);
+  }
+
+  async updateOwnProfileName(id: string, fullName: string): Promise<void> {
+    if (!supabase) {
+      const list = readLocal<StaffProfile[]>(STORAGE_KEYS.staff, []);
+      const found = list.find((s) => s.id === id);
+      if (found) {
+        found.full_name = fullName;
+        writeLocal(STORAGE_KEYS.staff, list);
+      }
+      return;
+    }
+    const { error } = await supabase
+      .from('staff_profiles')
+      .update({ full_name: fullName, updated_at: new Date().toISOString() })
+      .eq('id', id);
+    if (error) throw new Error(error.message);
   }
 
   // -------------------- Shop Settings --------------------

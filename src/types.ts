@@ -3,6 +3,20 @@ export type ItemType = 'service' | 'product';
 export type PaymentMethod = 'cash' | 'mpesa' | 'split';
 export type SaleStatus = 'completed' | 'voided';
 export type JobStatus = 'pending' | 'in_progress' | 'ready' | 'collected' | 'cancelled';
+export type UserRole = 'admin' | 'staff';
+
+export interface StaffProfile {
+  id: string;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  created_at?: string;
+}
+
+export interface ReorderLine {
+  item: CatalogItem;
+  orderQty: number;
+}
 
 export interface CategoryMeta {
   key: CategoryKey;

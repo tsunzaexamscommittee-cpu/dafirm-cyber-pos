@@ -1,4 +1,4 @@
-import type { Sale } from './types';
+import type { ReorderLine, Sale } from './types';
 
 export function formatKES(amount: number): string {
   const num = Number.isFinite(amount) ? amount : 0;
@@ -112,4 +112,49 @@ export function exportSalesCSV(sales: Sale[]): void {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+export function exportReorderListCSV(lines: ReorderLine[], shopName: string): void {
+  const headers = ['SKU', 'Item Name', 'Unit', 'Current Stock', 'Low Threshold', 'Order Quantity'];
+  const rows = lines.map((l) => [
+    l.item.sku,
+    l.item.name,
+    l.item.unit,
+    l.item.stock_qty,
+    l.item.low_stock_threshold,
+    l.orderQty,
+  ]);
+  const csvContent = [headers, ...rows]
+    .map((row) => row.map((cell) => `"${String(cell ?? '').replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const slug = shopName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'shop';
+  a.download = `${slug}-restock-order-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function formatReorderWhatsAppText(
+  lines: ReorderLine[],
+  shopName: string,
+  requestedBy: string
+): string {
+  const dateStr = new Date().toLocaleDateString('en-KE', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+  const body = lines
+    .map(
+      (l, idx) =>
+        `${idx + 1}. ${l.item.name} (${l.item.sku}) — Order: *${l.orderQty} ${l.item.unit}* (Current stock: ${l.item.stock_qty})`
+    )
+    .join('\n');
+  return `*RESTOCK ORDER LIST*\n${shopName}\nDate: ${dateStr}\nPrepared by: ${requestedBy}\n\n${body}`;
 }

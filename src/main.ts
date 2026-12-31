@@ -11,42 +11,54 @@ import {
   type JobOrder,
   type JobStatus,
   type PaymentMethod,
+  type ReorderLine,
   type Sale,
   type ShopSettings,
+  type StaffProfile,
+  type UserRole,
 } from './types';
 import { DEFAULT_SETTINGS } from './seedData';
 import {
   escapeHtml,
+  exportReorderListCSV,
   exportSalesCSV,
   formatDateTime,
   formatKES,
-  formatTime,
+  formatReorderWhatsAppText,
   isSameLocalDay,
 } from './utils';
-import { printReceipt, renderReceiptHtml } from './receipt';
+import { printReceipt, printReorderList, renderReceiptHtml } from './receipt';
 
-type TabKey = 'pos' | 'jobs' | 'inventory' | 'reports' | 'settings';
+type TabKey = 'pos' | 'jobs' | 'services' | 'stock' | 'reports' | 'settings';
 
 interface AppState {
   loading: boolean;
   isAuthenticated: boolean;
+  userId: string;
   userEmail: string;
+  userRole: UserRole;
   cashierName: string;
   activeTab: TabKey;
   settings: ShopSettings;
   catalog: CatalogItem[];
   sales: Sale[];
   jobs: JobOrder[];
+  staffProfiles: StaffProfile[];
 
   // POS Register state
+  posGroup: 'all' | 'service' | 'product';
   selectedCategory: CategoryKey | 'all';
   searchQuery: string;
   cart: CartLine[];
   discount: number;
 
-  // Inventory filter
-  inventoryFilter: 'all' | 'service' | 'product' | 'low_stock';
-  inventorySearch: string;
+  // Services tab state
+  serviceCategoryFilter: CategoryKey | 'all';
+  serviceSearch: string;
+
+  // Stock tab state
+  stockFilter: 'all' | 'low_stock' | 'out_of_stock';
+  stockSearch: string;
 
   // Reports filter
   reportPeriod: 'today' | 'all';
@@ -56,11 +68,21 @@ interface AppState {
   // Active modals
   modal:
     | null
-    | { type: 'checkout'; method: PaymentMethod; cashTendered: number; mpesaAmount: number; mpesaCode: string; customerName: string; customerPhone: string; notes: string }
+    | {
+        type: 'checkout';
+        method: PaymentMethod;
+        cashTendered: number;
+        mpesaAmount: number;
+        mpesaCode: string;
+        customerName: string;
+        customerPhone: string;
+        notes: string;
+      }
     | { type: 'custom_service' }
     | { type: 'receipt_preview'; sale: Sale }
-    | { type: 'item_form'; item?: CatalogItem }
+    | { type: 'item_form'; item?: CatalogItem; defaultType: 'service' | 'product' }
     | { type: 'restock'; item: CatalogItem }
+    | { type: 'reorder_list'; lines: ReorderLine[] }
     | { type: 'job_form' };
 
   toast: { message: string; kind: 'success' | 'error' | 'info' } | null;
@@ -69,21 +91,28 @@ interface AppState {
 const state: AppState = {
   loading: true,
   isAuthenticated: !isSupabaseConfigured,
+  userId: isSupabaseConfigured ? '' : 'demo-user',
   userEmail: isSupabaseConfigured ? '' : 'demo@karibucyber.co.ke',
+  userRole: 'admin',
   cashierName: localStorage.getItem('cyberpos_cashier_name') || 'Admin',
   activeTab: 'pos',
   settings: DEFAULT_SETTINGS,
   catalog: [],
   sales: [],
   jobs: [],
+  staffProfiles: [],
 
+  posGroup: 'all',
   selectedCategory: 'all',
   searchQuery: '',
   cart: [],
   discount: 0,
 
-  inventoryFilter: 'all',
-  inventorySearch: '',
+  serviceCategoryFilter: 'all',
+  serviceSearch: '',
+
+  stockFilter: 'all',
+  stockSearch: '',
 
   reportPeriod: 'today',
   reportMethod: 'all',
@@ -92,6 +121,10 @@ const state: AppState = {
   modal: null,
   toast: null,
 };
+
+function isAdmin(): boolean {
+  return state.userRole === 'admin';
+}
 
 let toastTimer: number | null = null;
 
@@ -109,16 +142,23 @@ async function loadAllData() {
   state.loading = true;
   render();
   try {
-    const [settings, catalog, sales, jobs] = await Promise.all([
+    const profile = await repo.ensureStaffProfile(state.userId, state.userEmail);
+    state.userRole = profile.role;
+    state.cashierName = profile.full_name || state.cashierName;
+    localStorage.setItem('cyberpos_cashier_name', state.cashierName);
+
+    const [settings, catalog, sales, jobs, staffProfiles] = await Promise.all([
       repo.getSettings(),
       repo.getCatalog(),
       repo.getSales(),
       repo.getJobOrders(),
+      repo.getStaffProfiles(),
     ]);
     state.settings = settings;
     state.catalog = catalog;
     state.sales = sales;
     state.jobs = jobs;
+    state.staffProfiles = staffProfiles;
   } catch (err) {
     showToast(err instanceof Error ? err.message : 'Failed to load data', 'error');
   } finally {
@@ -132,10 +172,8 @@ async function bootstrap() {
     const session = await repo.getSession();
     if (session && 'user' in session && session.user) {
       state.isAuthenticated = true;
+      state.userId = session.user.id;
       state.userEmail = session.user.email || '';
-      if (!localStorage.getItem('cyberpos_cashier_name') && session.user.email) {
-        state.cashierName = session.user.email.split('@')[0];
-      }
       await loadAllData();
       return;
     } else {
@@ -149,19 +187,20 @@ async function bootstrap() {
 }
 
 // ============================================================================
-// Cart Helpers
+// Cart & Reorder Helpers
 // ============================================================================
 function getCartSubtotal(): number {
   return state.cart.reduce((sum, line) => sum + line.quantity * line.unit_price, 0);
 }
 
 function getCartTotal(): number {
-  return Math.max(0, getCartSubtotal() - Math.max(0, state.discount));
+  const effectiveDiscount = isAdmin() ? Math.max(0, state.discount) : 0;
+  return Math.max(0, getCartSubtotal() - effectiveDiscount);
 }
 
 function addItemToCart(item: CatalogItem) {
   if (item.item_type === 'product' && item.stock_qty <= 0) {
-    showToast(`${item.name} is out of stock! Restock in Inventory first.`, 'error');
+    showToast(`${item.name} is out of stock! Restock in the Stock tab first.`, 'error');
     return;
   }
 
@@ -233,7 +272,7 @@ function updateCartQty(lineId: string, delta: number) {
 
 function openCheckoutModal() {
   if (state.cart.length === 0) {
-    showToast('Add at least one service or item to cart first.', 'info');
+    showToast('Add at least one service or stock item to cart first.', 'info');
     return;
   }
   const total = getCartTotal();
@@ -250,6 +289,20 @@ function openCheckoutModal() {
   render();
 }
 
+function openReorderListModal() {
+  const lowItems = state.catalog
+    .filter((i) => i.item_type === 'product' && i.stock_qty <= i.low_stock_threshold)
+    .sort((a, b) => a.stock_qty - b.stock_qty);
+
+  const lines: ReorderLine[] = lowItems.map((item) => ({
+    item,
+    orderQty: Math.max(item.low_stock_threshold * 2 - item.stock_qty, 10),
+  }));
+
+  state.modal = { type: 'reorder_list', lines };
+  render();
+}
+
 // ============================================================================
 // Rendering
 // ============================================================================
@@ -262,7 +315,7 @@ function renderAuthScreen(): string {
             <i data-lucide="monitor-smartphone" class="w-6 h-6"></i>
           </div>
           <div>
-            <h1 class="text-xl font-bold text-slate-900">Cyber &amp; Stationery POS</h1>
+            <h1 class="text-xl font-bold text-slate-900">Dafirm Cyber &amp; Stationery POS</h1>
             <p class="text-xs text-slate-500">Connected to Supabase Cloud Database</p>
           </div>
         </div>
@@ -279,7 +332,7 @@ function renderAuthScreen(): string {
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none text-sm" />
           </div>
           <div class="flex gap-2 pt-2">
-            <button type="submit" data-auth-mode="signin"
+            <button type="submit"
               class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-xl transition cursor-pointer">
               Sign In
             </button>
@@ -291,7 +344,7 @@ function renderAuthScreen(): string {
         </form>
 
         <p class="text-xs text-slate-500 mt-5 leading-relaxed">
-          Tip: Create your staff account in Supabase Dashboard &rarr; Authentication &rarr; Users, or click <strong>Register Staff</strong> above.
+          The first registered account becomes <strong>Admin</strong>. Additional accounts automatically join as <strong>Sales Staff</strong> (Admin can change roles in Settings).
         </p>
       </div>
     </div>
@@ -309,13 +362,13 @@ function renderHeader(): string {
   const navBtn = (tab: TabKey, label: string, icon: string, badge?: number, badgeColor = 'bg-rose-500') => {
     const active = state.activeTab === tab;
     return `
-      <button data-nav="${tab}" class="relative flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold transition cursor-pointer ${
+      <button data-nav="${tab}" class="relative flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-semibold transition cursor-pointer ${
         active
           ? 'bg-emerald-600 text-white shadow-sm shadow-emerald-600/20'
           : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
       }">
         <i data-lucide="${icon}" class="w-4 h-4"></i>
-        <span class="hidden sm:inline">${label}</span>
+        <span class="hidden md:inline">${label}</span>
         ${
           badge && badge > 0
             ? `<span class="ml-0.5 px-1.5 py-0.5 text-[10px] font-bold rounded-full ${
@@ -329,8 +382,8 @@ function renderHeader(): string {
 
   return `
     <header class="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200 px-4 py-2.5">
-      <div class="max-w-[1600px] mx-auto flex items-center justify-between gap-3">
-        <div class="flex items-center gap-3 min-w-0">
+      <div class="max-w-[1600px] mx-auto flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2.5 min-w-0">
           <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-center shrink-0 shadow-sm">
             <i data-lucide="printer" class="w-5 h-5"></i>
           </div>
@@ -345,8 +398,8 @@ function renderHeader(): string {
                 }"></span>
                 ${isSupabaseConfigured ? 'Supabase Live' : 'Local Demo Mode'}
               </span>
-              <span class="hidden md:inline">&bull;</span>
-              <span class="hidden md:inline font-medium text-slate-600">M-Pesa ${escapeHtml(
+              <span class="hidden xl:inline">&bull;</span>
+              <span class="hidden xl:inline font-medium text-slate-600">M-Pesa ${escapeHtml(
                 state.settings.mpesa_type
               )}: ${escapeHtml(state.settings.mpesa_number)}</span>
             </div>
@@ -355,15 +408,23 @@ function renderHeader(): string {
 
         <nav class="flex items-center gap-1">
           ${navBtn('pos', 'POS', 'shopping-cart')}
+          ${navBtn('services', 'Services', 'sparkles')}
+          ${navBtn('stock', 'Stock', 'package', lowStockCount, 'bg-amber-500')}
           ${navBtn('jobs', 'Jobs', 'briefcase', activeJobsCount, 'bg-indigo-600')}
-          ${navBtn('inventory', 'Catalog & Stock', 'package', lowStockCount, 'bg-amber-500')}
-          ${navBtn('reports', 'Sales & Reports', 'bar-chart-3')}
+          ${navBtn('reports', 'Reports', 'bar-chart-3')}
           ${navBtn('settings', 'Settings', 'settings')}
         </nav>
 
         <div class="hidden lg:flex items-center gap-2.5 pl-2 border-l border-slate-200">
           <div class="text-right">
-            <div class="text-xs font-semibold text-slate-800">${escapeHtml(state.cashierName)}</div>
+            <div class="flex items-center justify-end gap-1.5">
+              <span class="text-xs font-semibold text-slate-800">${escapeHtml(state.cashierName)}</span>
+              <span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                isAdmin()
+                  ? 'bg-indigo-100 text-indigo-800'
+                  : 'bg-sky-100 text-sky-800'
+              }">${isAdmin() ? 'Admin' : 'Sales Staff'}</span>
+            </div>
             <div class="text-[10px] text-slate-500">${escapeHtml(state.userEmail)}</div>
           </div>
           ${
@@ -382,36 +443,56 @@ function renderHeader(): string {
 function renderPosView(): string {
   const q = state.searchQuery.trim().toLowerCase();
   const filtered = state.catalog.filter((item) => {
+    const matchGroup = state.posGroup === 'all' || item.item_type === state.posGroup;
     const matchCat = state.selectedCategory === 'all' || item.category === state.selectedCategory;
     const matchQ =
       !q ||
       item.name.toLowerCase().includes(q) ||
       item.sku.toLowerCase().includes(q) ||
       item.category.toLowerCase().includes(q);
-    return matchCat && matchQ;
+    return matchGroup && matchCat && matchQ;
   });
 
   const subtotal = getCartSubtotal();
   const total = getCartTotal();
   const totalItems = state.cart.reduce((s, l) => s + l.quantity, 0);
+  const serviceCount = state.catalog.filter((i) => i.item_type === 'service').length;
+  const stockCount = state.catalog.filter((i) => i.item_type === 'product').length;
 
   return `
     <div class="max-w-[1600px] w-full mx-auto flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4">
       <!-- Left: Catalog -->
       <section class="lg:col-span-8 flex flex-col gap-3 min-h-0">
-        <!-- Search + Custom Service -->
+        <!-- Top Bar: Services / Stock Switch + Search + Custom Charge -->
         <div class="flex flex-col sm:flex-row gap-2">
+          <div class="inline-flex bg-white border border-slate-200 rounded-xl p-1 shrink-0 shadow-xs">
+            <button data-pos-group="all" class="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+              state.posGroup === 'all' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+            }">All</button>
+            <button data-pos-group="service" class="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+              state.posGroup === 'service' ? 'bg-indigo-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+            }">Services (${serviceCount})</button>
+            <button data-pos-group="product" class="px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+              state.posGroup === 'product' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+            }">Stock (${stockCount})</button>
+          </div>
+
           <div class="relative flex-1">
             <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
             <input id="pos-search" type="text" value="${escapeHtml(state.searchQuery)}"
               placeholder="Search KRA, photocopy, passport, poster, Bic pen, SKU..."
               class="w-full pl-10 pr-4 py-2.5 bg-white rounded-xl border border-slate-200 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 outline-none text-sm shadow-xs" />
           </div>
-          <button id="open-custom-service-btn"
-            class="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl transition cursor-pointer shrink-0 shadow-xs">
-            <i data-lucide="plus-circle" class="w-4 h-4"></i>
-            <span>Custom Charge</span>
-          </button>
+
+          ${
+            isAdmin()
+              ? `<button id="open-custom-service-btn"
+                   class="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl transition cursor-pointer shrink-0 shadow-xs">
+                   <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                   <span>Custom Charge</span>
+                 </button>`
+              : ''
+          }
         </div>
 
         <!-- Category Pills -->
@@ -420,18 +501,30 @@ function renderPosView(): string {
             state.selectedCategory === 'all'
               ? 'bg-slate-900 text-white border-slate-900'
               : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-          }">All (${state.catalog.length})</button>
-          ${CATEGORIES.map((cat) => {
-            const count = state.catalog.filter((i) => i.category === cat.key).length;
-            const active = state.selectedCategory === cat.key;
-            return `
-              <button data-cat="${cat.key}" class="px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition cursor-pointer border ${
-                active
-                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-              }">${cat.label} (${count})</button>
-            `;
-          }).join('')}
+          }">All Departments</button>
+          ${CATEGORIES.filter((cat) =>
+            state.posGroup === 'product'
+              ? cat.key === 'stationery'
+              : state.posGroup === 'service'
+              ? cat.key !== 'stationery'
+              : true
+          )
+            .map((cat) => {
+              const count = state.catalog.filter(
+                (i) =>
+                  i.category === cat.key &&
+                  (state.posGroup === 'all' || i.item_type === state.posGroup)
+              ).length;
+              const active = state.selectedCategory === cat.key;
+              return `
+                <button data-cat="${cat.key}" class="px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition cursor-pointer border ${
+                  active
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                }">${cat.label} (${count})</button>
+              `;
+            })
+            .join('')}
         </div>
 
         <!-- Catalog Grid -->
@@ -439,8 +532,8 @@ function renderPosView(): string {
           ${
             filtered.length === 0
               ? `<div class="col-span-full bg-white rounded-2xl border border-dashed border-slate-300 p-10 text-center text-slate-500">
-                   <p class="font-semibold text-slate-700">No services or items found</p>
-                   <p class="text-xs mt-1">Try another search or use "Custom Charge".</p>
+                   <p class="font-semibold text-slate-700">No services or stock items found</p>
+                   <p class="text-xs mt-1">Try another search or switch between Services and Stock.</p>
                  </div>`
               : filtered
                   .map((item) => {
@@ -467,9 +560,7 @@ function renderPosView(): string {
                                       ? 'bg-amber-100 text-amber-800'
                                       : 'bg-slate-100 text-slate-600'
                                   }">${isOut ? 'Out' : `${item.stock_qty} left`}</span>`
-                                : item.allow_custom_price
-                                ? `<span class="text-[10px] text-slate-400 font-medium">Editable</span>`
-                                : ''
+                                : `<span class="text-[10px] text-slate-400 font-medium">Service</span>`
                             }
                           </div>
                           <div class="font-semibold text-sm text-slate-900 leading-snug group-hover:text-emerald-700 transition">
@@ -513,7 +604,7 @@ function renderPosView(): string {
                      <i data-lucide="shopping-bag" class="w-6 h-6 text-slate-400"></i>
                    </div>
                    <p class="text-sm font-semibold text-slate-600">Cart is empty</p>
-                   <p class="text-xs mt-1 max-w-[220px]">Tap any cyber service, print option, passport photo, or stationery item to add.</p>
+                   <p class="text-xs mt-1 max-w-[220px]">Tap any service or stationery item to start a sale.</p>
                  </div>`
               : state.cart
                   .map(
@@ -543,8 +634,14 @@ function renderPosView(): string {
 
                         <div class="flex items-center gap-1.5">
                           <span class="text-[11px] text-slate-400">@</span>
-                          <input data-price-input="${line.lineId}" type="number" min="0" step="5" value="${line.unit_price}"
-                            class="w-20 h-7 px-2 text-right text-xs font-semibold border border-slate-200 rounded-lg outline-none focus:border-emerald-500" />
+                          ${
+                            isAdmin()
+                              ? `<input data-price-input="${line.lineId}" type="number" min="0" step="5" value="${line.unit_price}"
+                                   class="w-20 h-7 px-2 text-right text-xs font-semibold border border-slate-200 rounded-lg outline-none focus:border-emerald-500" />`
+                              : `<span title="Only Admin can edit prices" class="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold inline-flex items-center gap-1">
+                                   <i data-lucide="lock" class="w-3 h-3 text-slate-400"></i>${formatKES(line.unit_price)}
+                                 </span>`
+                          }
                         </div>
 
                         <div class="text-sm font-bold text-slate-900 min-w-[76px] text-right">
@@ -565,11 +662,15 @@ function renderPosView(): string {
               <span>Subtotal</span>
               <span class="font-semibold">${formatKES(subtotal)}</span>
             </div>
-            <div class="flex items-center justify-between text-slate-600">
-              <span>Discount (KSh)</span>
-              <input id="cart-discount" type="number" min="0" step="5" value="${state.discount}"
-                class="w-24 px-2.5 py-1 text-right text-xs font-semibold bg-white border border-slate-200 rounded-lg outline-none focus:border-emerald-500" />
-            </div>
+            ${
+              isAdmin()
+                ? `<div class="flex items-center justify-between text-slate-600">
+                     <span>Discount (KSh)</span>
+                     <input id="cart-discount" type="number" min="0" step="5" value="${state.discount}"
+                       class="w-24 px-2.5 py-1 text-right text-xs font-semibold bg-white border border-slate-200 rounded-lg outline-none focus:border-emerald-500" />
+                   </div>`
+                : ''
+            }
             <div class="flex justify-between text-lg font-extrabold text-slate-900 pt-2 border-t border-slate-200">
               <span>Total</span>
               <span class="text-emerald-700">${formatKES(total)}</span>
@@ -583,6 +684,288 @@ function renderPosView(): string {
           </button>
         </div>
       </aside>
+    </div>
+  `;
+}
+
+function renderServicesView(): string {
+  const q = state.serviceSearch.trim().toLowerCase();
+  const serviceCats = CATEGORIES.filter((c) => c.key !== 'stationery');
+  const services = state.catalog.filter((item) => {
+    if (item.item_type !== 'service') return false;
+    const matchCat =
+      state.serviceCategoryFilter === 'all' || item.category === state.serviceCategoryFilter;
+    const matchQ =
+      !q ||
+      item.name.toLowerCase().includes(q) ||
+      item.sku.toLowerCase().includes(q) ||
+      item.category.toLowerCase().includes(q);
+    return matchCat && matchQ;
+  });
+
+  return `
+    <div class="max-w-7xl w-full mx-auto p-4 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <h2 class="text-xl font-bold text-slate-900">Cyber, Printing, Graphics &amp; Passport Services</h2>
+            ${
+              !isAdmin()
+                ? `<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold inline-flex items-center gap-1">
+                     <i data-lucide="lock" class="w-3 h-3"></i> Prices Locked (Admin Only)
+                   </span>`
+                : ''
+            }
+          </div>
+          <p class="text-xs text-slate-500">All non-stock services offered at your cyber café. ${
+            isAdmin() ? 'Add new services or adjust service rates here.' : 'View current service pricing.'
+          }</p>
+        </div>
+        ${
+          isAdmin()
+            ? `<button id="open-service-form-btn"
+                 class="inline-flex items-center gap-2 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold rounded-xl shadow-sm cursor-pointer">
+                 <i data-lucide="plus" class="w-4 h-4"></i>
+                 <span>Add Service</span>
+               </button>`
+            : ''
+        }
+      </div>
+
+      <div class="flex flex-col sm:flex-row gap-2">
+        <input id="service-search" type="text" value="${escapeHtml(state.serviceSearch)}"
+          placeholder="Search services (KRA, photocopy, binding, poster, passport)..."
+          class="flex-1 px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-sm outline-none focus:border-indigo-500" />
+        <div class="flex gap-1.5 overflow-x-auto">
+          <button data-svc-cat="all" class="px-3 py-2 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap ${
+            state.serviceCategoryFilter === 'all'
+              ? 'bg-slate-900 text-white border-slate-900'
+              : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+          }">All Services</button>
+          ${serviceCats
+            .map((cat) => {
+              const active = state.serviceCategoryFilter === cat.key;
+              return `<button data-svc-cat="${cat.key}" class="px-3 py-2 rounded-xl text-xs font-semibold border cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'bg-indigo-600 text-white border-indigo-600'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+              }">${cat.shortLabel}</button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 overflow-x-auto shadow-xs">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+            <tr>
+              <th class="px-4 py-3">Service Name</th>
+              <th class="px-4 py-3">Department</th>
+              <th class="px-4 py-3">Billing Unit</th>
+              ${isAdmin() ? `<th class="px-4 py-3 text-right">Est. Cost</th>` : ''}
+              <th class="px-4 py-3 text-right">Rate (KSh)</th>
+              ${isAdmin() ? `<th class="px-4 py-3 text-right">Actions</th>` : ''}
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${services
+              .map((item) => {
+                const cat = CATEGORY_MAP[item.category];
+                return `
+                  <tr class="hover:bg-slate-50/70">
+                    <td class="px-4 py-3">
+                      <div class="font-semibold text-slate-900">${escapeHtml(item.name)}</div>
+                      <div class="text-[11px] text-slate-400 font-mono">${escapeHtml(item.sku)}</div>
+                    </td>
+                    <td class="px-4 py-3">
+                      <span class="text-xs font-semibold px-2 py-0.5 rounded-full border ${cat.badgeClass}">${cat.label}</span>
+                    </td>
+                    <td class="px-4 py-3 text-xs text-slate-600">per ${escapeHtml(item.unit)}</td>
+                    ${
+                      isAdmin()
+                        ? `<td class="px-4 py-3 text-right text-slate-500">${formatKES(item.cost_price)}</td>`
+                        : ''
+                    }
+                    <td class="px-4 py-3 text-right font-extrabold text-slate-900">${formatKES(item.price)}</td>
+                    ${
+                      isAdmin()
+                        ? `<td class="px-4 py-3 text-right whitespace-nowrap">
+                             <button data-edit-item="${item.id}" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold mr-1 cursor-pointer">Edit Price</button>
+                             <button data-delete-item="${item.id}" class="p-1 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 align-middle cursor-pointer">
+                               <i data-lucide="trash-2" class="w-4 h-4"></i>
+                             </button>
+                           </td>`
+                        : ''
+                    }
+                  </tr>
+                `;
+              })
+              .join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+function renderStockView(): string {
+  const q = state.stockSearch.trim().toLowerCase();
+  const allProducts = state.catalog.filter((i) => i.item_type === 'product');
+  const lowStockItems = allProducts.filter((i) => i.stock_qty <= i.low_stock_threshold);
+  const outOfStockItems = allProducts.filter((i) => i.stock_qty === 0);
+
+  const list = allProducts.filter((item) => {
+    const matchQ =
+      !q || item.name.toLowerCase().includes(q) || item.sku.toLowerCase().includes(q);
+    const matchFilter =
+      state.stockFilter === 'all' ||
+      (state.stockFilter === 'low_stock' && item.stock_qty <= item.low_stock_threshold) ||
+      (state.stockFilter === 'out_of_stock' && item.stock_qty === 0);
+    return matchQ && matchFilter;
+  });
+
+  const stockCostValue = allProducts.reduce((sum, i) => sum + i.stock_qty * i.cost_price, 0);
+  const stockRetailValue = allProducts.reduce((sum, i) => sum + i.stock_qty * i.price, 0);
+
+  return `
+    <div class="max-w-7xl w-full mx-auto p-4 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-xl font-bold text-slate-900">Stationery Stock &amp; Restocking</h2>
+          <p class="text-xs text-slate-500">
+            Track physical stationery stock, restock delivered items, and generate supplier order lists for low-stock items.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="open-reorder-list-btn"
+            class="inline-flex items-center gap-2 px-4 py-2.5 bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold rounded-xl shadow-sm cursor-pointer">
+            <i data-lucide="clipboard-list" class="w-4 h-4"></i>
+            <span>Generate Order List</span>
+            ${
+              lowStockItems.length > 0
+                ? `<span class="px-1.5 py-0.5 rounded-full bg-white text-amber-700 text-xs font-extrabold">${lowStockItems.length}</span>`
+                : ''
+            }
+          </button>
+          ${
+            isAdmin()
+              ? `<button id="open-stock-form-btn"
+                   class="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-xl shadow-sm cursor-pointer">
+                   <i data-lucide="plus" class="w-4 h-4"></i>
+                   <span>Add Stock Item</span>
+                 </button>`
+              : ''
+          }
+        </div>
+      </div>
+
+      <!-- Stock KPIs -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="bg-white rounded-2xl border border-slate-200 p-4">
+          <div class="text-xs font-semibold text-slate-500">Stationery Products</div>
+          <div class="text-2xl font-extrabold text-slate-900 mt-1">${allProducts.length}</div>
+        </div>
+        <div class="bg-white rounded-2xl border ${
+          lowStockItems.length > 0 ? 'border-amber-300 bg-amber-50/40' : 'border-slate-200'
+        } p-4">
+          <div class="text-xs font-semibold text-amber-800">Low Stock (Need Order)</div>
+          <div class="text-2xl font-extrabold text-amber-700 mt-1">${lowStockItems.length}</div>
+        </div>
+        <div class="bg-white rounded-2xl border ${
+          outOfStockItems.length > 0 ? 'border-rose-300 bg-rose-50/40' : 'border-slate-200'
+        } p-4">
+          <div class="text-xs font-semibold text-rose-700">Out of Stock</div>
+          <div class="text-2xl font-extrabold text-rose-700 mt-1">${outOfStockItems.length}</div>
+        </div>
+        <div class="bg-white rounded-2xl border border-slate-200 p-4">
+          <div class="text-xs font-semibold text-slate-500">${
+            isAdmin() ? 'Stock Buying Value' : 'Total Retail Value'
+          }</div>
+          <div class="text-2xl font-extrabold text-emerald-700 mt-1">${formatKES(
+            isAdmin() ? stockCostValue : stockRetailValue
+          )}</div>
+        </div>
+      </div>
+
+      <div class="flex flex-col sm:flex-row gap-2">
+        <input id="stock-search" type="text" value="${escapeHtml(state.stockSearch)}"
+          placeholder="Search stationery by name or SKU..."
+          class="flex-1 px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-500" />
+        <div class="flex gap-1.5">
+          ${(['all', 'low_stock', 'out_of_stock'] as const)
+            .map((f) => {
+              const labels = { all: 'All Stock', low_stock: 'Low Stock', out_of_stock: 'Out of Stock' };
+              const active = state.stockFilter === f;
+              return `<button data-stock-filter="${f}" class="px-3 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
+                active
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+              }">${labels[f]}</button>`;
+            })
+            .join('')}
+        </div>
+      </div>
+
+      <div class="bg-white rounded-2xl border border-slate-200 overflow-x-auto shadow-xs">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+            <tr>
+              <th class="px-4 py-3">Stock Item</th>
+              ${isAdmin() ? `<th class="px-4 py-3 text-right">Buying Cost</th>` : ''}
+              <th class="px-4 py-3 text-right">Selling Price</th>
+              <th class="px-4 py-3 text-center">In Stock</th>
+              <th class="px-4 py-3 text-center">Reorder At</th>
+              <th class="px-4 py-3 text-right">Actions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            ${
+              list.length === 0
+                ? `<tr><td colspan="${isAdmin() ? 6 : 5}" class="px-4 py-8 text-center text-slate-500">No stock items match this filter.</td></tr>`
+                : list
+                    .map((item) => {
+                      const isLow = item.stock_qty <= item.low_stock_threshold;
+                      return `
+                        <tr class="hover:bg-slate-50/70">
+                          <td class="px-4 py-3">
+                            <div class="font-semibold text-slate-900">${escapeHtml(item.name)}</div>
+                            <div class="text-[11px] text-slate-400 font-mono">${escapeHtml(item.sku)} &bull; per ${escapeHtml(item.unit)}</div>
+                          </td>
+                          ${
+                            isAdmin()
+                              ? `<td class="px-4 py-3 text-right text-slate-500">${formatKES(item.cost_price)}</td>`
+                              : ''
+                          }
+                          <td class="px-4 py-3 text-right font-bold text-slate-900">${formatKES(item.price)}</td>
+                          <td class="px-4 py-3 text-center">
+                            <span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                              item.stock_qty === 0
+                                ? 'bg-rose-100 text-rose-700'
+                                : isLow
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-emerald-50 text-emerald-700'
+                            }">${item.stock_qty} ${escapeHtml(item.unit)}</span>
+                          </td>
+                          <td class="px-4 py-3 text-center text-xs text-slate-500">&le; ${item.low_stock_threshold}</td>
+                          <td class="px-4 py-3 text-right whitespace-nowrap">
+                            <button data-restock-item="${item.id}" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold mr-1 cursor-pointer">+ Restock</button>
+                            ${
+                              isAdmin()
+                                ? `<button data-edit-item="${item.id}" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold mr-1 cursor-pointer">Edit</button>
+                                   <button data-delete-item="${item.id}" class="p-1 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 align-middle cursor-pointer">
+                                     <i data-lucide="trash-2" class="w-4 h-4"></i>
+                                   </button>`
+                                : ''
+                            }
+                          </td>
+                        </tr>
+                      `;
+                    })
+                    .join('')
+            }
+          </tbody>
+        </table>
+      </div>
     </div>
   `;
 }
@@ -710,10 +1093,14 @@ function renderJobsView(): string {
                                  </button>`
                               : ''
                           }
-                          <button data-delete-job="${job.id}" title="Delete Job"
-                            class="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer">
-                            <i data-lucide="trash-2" class="w-4 h-4"></i>
-                          </button>
+                          ${
+                            isAdmin()
+                              ? `<button data-delete-job="${job.id}" title="Delete Job"
+                                   class="p-1.5 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer">
+                                   <i data-lucide="trash-2" class="w-4 h-4"></i>
+                                 </button>`
+                              : ''
+                          }
                         </div>
                       </div>
                     </div>
@@ -721,126 +1108,6 @@ function renderJobsView(): string {
                 })
                 .join('')
         }
-      </div>
-    </div>
-  `;
-}
-
-function renderInventoryView(): string {
-  const q = state.inventorySearch.trim().toLowerCase();
-  const list = state.catalog.filter((item) => {
-    const matchQ =
-      !q ||
-      item.name.toLowerCase().includes(q) ||
-      item.sku.toLowerCase().includes(q) ||
-      item.category.toLowerCase().includes(q);
-    const matchFilter =
-      state.inventoryFilter === 'all' ||
-      (state.inventoryFilter === 'service' && item.item_type === 'service') ||
-      (state.inventoryFilter === 'product' && item.item_type === 'product') ||
-      (state.inventoryFilter === 'low_stock' &&
-        item.item_type === 'product' &&
-        item.stock_qty <= item.low_stock_threshold);
-    return matchQ && matchFilter;
-  });
-
-  const stockValue = state.catalog
-    .filter((i) => i.item_type === 'product')
-    .reduce((sum, i) => sum + i.stock_qty * i.cost_price, 0);
-
-  return `
-    <div class="max-w-7xl w-full mx-auto p-4 space-y-4">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 class="text-xl font-bold text-slate-900">Services &amp; Stationery Inventory</h2>
-          <p class="text-xs text-slate-500">Manage prices for cyber/printing/graphics services and track stationery stock levels. Current stock cost value: <strong>${formatKES(stockValue)}</strong></p>
-        </div>
-        <button id="open-item-form-btn"
-          class="inline-flex items-center gap-2 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-xl shadow-sm cursor-pointer">
-          <i data-lucide="plus" class="w-4 h-4"></i>
-          <span>Add Service / Stationery</span>
-        </button>
-      </div>
-
-      <div class="flex flex-col sm:flex-row gap-2">
-        <input id="inv-search" type="text" value="${escapeHtml(state.inventorySearch)}"
-          placeholder="Search catalog by name or SKU..."
-          class="flex-1 px-3.5 py-2 bg-white rounded-xl border border-slate-200 text-sm outline-none focus:border-emerald-500" />
-        <div class="flex gap-1.5">
-          ${(['all', 'service', 'product', 'low_stock'] as const)
-            .map((f) => {
-              const labels = { all: 'All', service: 'Services', product: 'Stationery', low_stock: 'Low Stock' };
-              const active = state.inventoryFilter === f;
-              return `<button data-inv-filter="${f}" class="px-3 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
-                active
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-              }">${labels[f]}</button>`;
-            })
-            .join('')}
-        </div>
-      </div>
-
-      <div class="bg-white rounded-2xl border border-slate-200 overflow-x-auto shadow-xs">
-        <table class="w-full text-left text-sm">
-          <thead class="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
-            <tr>
-              <th class="px-4 py-3">Item / Service</th>
-              <th class="px-4 py-3">Category</th>
-              <th class="px-4 py-3">Type</th>
-              <th class="px-4 py-3 text-right">Cost</th>
-              <th class="px-4 py-3 text-right">Selling Price</th>
-              <th class="px-4 py-3 text-center">Stock</th>
-              <th class="px-4 py-3 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody class="divide-y divide-slate-100">
-            ${list
-              .map((item) => {
-                const cat = CATEGORY_MAP[item.category];
-                const isLow = item.item_type === 'product' && item.stock_qty <= item.low_stock_threshold;
-                return `
-                  <tr class="hover:bg-slate-50/70">
-                    <td class="px-4 py-3">
-                      <div class="font-semibold text-slate-900">${escapeHtml(item.name)}</div>
-                      <div class="text-[11px] text-slate-400">${escapeHtml(item.sku)} &bull; per ${escapeHtml(item.unit)}</div>
-                    </td>
-                    <td class="px-4 py-3">
-                      <span class="text-xs font-semibold px-2 py-0.5 rounded-full border ${cat.badgeClass}">${cat.shortLabel}</span>
-                    </td>
-                    <td class="px-4 py-3 text-xs capitalize text-slate-600">${item.item_type}</td>
-                    <td class="px-4 py-3 text-right text-slate-500">${formatKES(item.cost_price)}</td>
-                    <td class="px-4 py-3 text-right font-bold text-slate-900">${formatKES(item.price)}</td>
-                    <td class="px-4 py-3 text-center">
-                      ${
-                        item.item_type === 'product'
-                          ? `<span class="px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                              item.stock_qty === 0
-                                ? 'bg-rose-100 text-rose-700'
-                                : isLow
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-emerald-50 text-emerald-700'
-                            }">${item.stock_qty}</span>`
-                          : `<span class="text-xs text-slate-400">Unlimited</span>`
-                      }
-                    </td>
-                    <td class="px-4 py-3 text-right whitespace-nowrap">
-                      ${
-                        item.item_type === 'product'
-                          ? `<button data-restock-item="${item.id}" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold mr-1 cursor-pointer">+ Restock</button>`
-                          : ''
-                      }
-                      <button data-edit-item="${item.id}" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold mr-1 cursor-pointer">Edit</button>
-                      <button data-delete-item="${item.id}" class="p-1 rounded-lg text-slate-400 hover:bg-rose-50 hover:text-rose-600 align-middle cursor-pointer">
-                        <i data-lucide="trash-2" class="w-4 h-4"></i>
-                      </button>
-                    </td>
-                  </tr>
-                `;
-              })
-              .join('')}
-          </tbody>
-        </table>
       </div>
     </div>
   `;
@@ -869,7 +1136,6 @@ function renderReportsView(): string {
   );
   const estProfit = Math.max(0, totalRevenue - totalCost);
 
-  // Category revenue breakdown
   const catTotals: Record<CategoryKey, number> = {
     cyber: 0,
     printing: 0,
@@ -891,7 +1157,7 @@ function renderReportsView(): string {
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="text-xl font-bold text-slate-900">Sales &amp; Shift Reports</h2>
-          <p class="text-xs text-slate-500">Cash vs M-Pesa reconciliation, category performance, and receipt history.</p>
+          <p class="text-xs text-slate-500">Cash vs M-Pesa reconciliation, department breakdown, and receipt history.</p>
         </div>
         <div class="flex items-center gap-2">
           <div class="inline-flex bg-white border border-slate-200 rounded-xl p-1">
@@ -911,7 +1177,7 @@ function renderReportsView(): string {
       </div>
 
       <!-- KPI Cards -->
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div class="grid grid-cols-2 ${isAdmin() ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-3">
         <div class="bg-white rounded-2xl border border-slate-200 p-4">
           <div class="text-xs font-semibold text-slate-500">Total Revenue (${validSales.length} sales)</div>
           <div class="text-2xl font-extrabold text-slate-900 mt-1">${formatKES(totalRevenue)}</div>
@@ -924,10 +1190,14 @@ function renderReportsView(): string {
           <div class="text-xs font-semibold text-slate-500">Cash in Drawer</div>
           <div class="text-2xl font-extrabold text-slate-900 mt-1">${formatKES(totalCash)}</div>
         </div>
-        <div class="bg-white rounded-2xl border border-slate-200 p-4">
-          <div class="text-xs font-semibold text-slate-500">Est. Gross Profit</div>
-          <div class="text-2xl font-extrabold text-indigo-700 mt-1">${formatKES(estProfit)}</div>
-        </div>
+        ${
+          isAdmin()
+            ? `<div class="bg-white rounded-2xl border border-slate-200 p-4">
+                 <div class="text-xs font-semibold text-slate-500">Est. Gross Profit</div>
+                 <div class="text-2xl font-extrabold text-indigo-700 mt-1">${formatKES(estProfit)}</div>
+               </div>`
+            : ''
+        }
       </div>
 
       <!-- Revenue by Department -->
@@ -1026,9 +1296,11 @@ function renderReportsView(): string {
                         <td class="px-4 py-3 text-right whitespace-nowrap">
                           <button data-preview-sale="${sale.id}" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold mr-1 cursor-pointer">Receipt</button>
                           ${
-                            sale.status === 'completed'
+                            sale.status === 'completed' && isAdmin()
                               ? `<button data-void-sale="${sale.id}" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-semibold cursor-pointer">Void</button>`
-                              : `<span class="text-xs font-semibold text-rose-600">Voided</span>`
+                              : sale.status === 'voided'
+                              ? `<span class="text-xs font-semibold text-rose-600">Voided</span>`
+                              : ''
                           }
                         </td>
                       </tr>
@@ -1046,49 +1318,82 @@ function renderReportsView(): string {
 function renderSettingsView(): string {
   const s = state.settings;
   return `
-    <div class="max-w-3xl w-full mx-auto p-4 space-y-4">
-      <div>
-        <h2 class="text-xl font-bold text-slate-900">Shop &amp; Receipt Settings</h2>
-        <p class="text-xs text-slate-500">Configure your cyber café details, M-Pesa Till/Paybill number, and active cashier name.</p>
+    <div class="max-w-4xl w-full mx-auto p-4 space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h2 class="text-xl font-bold text-slate-900">Settings, Staff &amp; Roles</h2>
+          <p class="text-xs text-slate-500">
+            Signed in as <strong>${escapeHtml(state.userEmail)}</strong>
+            (${isAdmin() ? 'Admin — Full Access' : 'Sales Staff — POS, Restock & Order Lists'})
+          </p>
+        </div>
+        ${
+          !isSupabaseConfigured
+            ? `<div class="inline-flex items-center gap-1.5 bg-white border border-slate-200 rounded-xl p-1">
+                 <span class="text-[11px] font-semibold text-slate-500 px-2">Demo Role:</span>
+                 <button data-demo-role="admin" class="px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                   isAdmin() ? 'bg-indigo-600 text-white' : 'text-slate-600'
+                 }">Admin</button>
+                 <button data-demo-role="staff" class="px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                   !isAdmin() ? 'bg-sky-600 text-white' : 'text-slate-600'
+                 }">Sales Staff</button>
+               </div>`
+            : ''
+        }
       </div>
 
+      <!-- Profile Name (All Staff) -->
+      <form id="profile-name-form" class="bg-white rounded-2xl border border-slate-200 p-5 flex flex-col sm:flex-row sm:items-end gap-3 shadow-xs">
+        <div class="flex-1">
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Your Cashier Display Name (Shown on Receipts)</label>
+          <input name="cashier_name" required value="${escapeHtml(state.cashierName)}"
+            class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
+        </div>
+        <button type="submit" class="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white text-sm font-semibold rounded-xl cursor-pointer">
+          Update My Name
+        </button>
+      </form>
+
+      <!-- Shop Settings (Admin Editable, Read-only for Staff) -->
       <form id="settings-form" class="bg-white rounded-2xl border border-slate-200 p-6 space-y-4 shadow-xs">
+        <div class="flex items-center justify-between">
+          <h3 class="font-bold text-slate-900">Shop &amp; Receipt Details</h3>
+          ${
+            !isAdmin()
+              ? `<span class="text-xs font-semibold text-slate-500">Admin Only</span>`
+              : ''
+          }
+        </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label class="block text-xs font-semibold text-slate-600 mb-1">Business Name</label>
-            <input name="shop_name" required value="${escapeHtml(s.shop_name)}"
-              class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
+            <input name="shop_name" required ${!isAdmin() ? 'disabled' : ''} value="${escapeHtml(s.shop_name)}"
+              class="w-full px-3.5 py-2 rounded-xl border border-slate-300 disabled:bg-slate-50 text-sm outline-none focus:border-emerald-500" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Active Cashier Name (This Device)</label>
-            <input name="cashier_name" required value="${escapeHtml(state.cashierName)}"
-              class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Phone Number</label>
+            <input name="phone" ${!isAdmin() ? 'disabled' : ''} value="${escapeHtml(s.phone)}"
+              class="w-full px-3.5 py-2 rounded-xl border border-slate-300 disabled:bg-slate-50 text-sm outline-none focus:border-emerald-500" />
           </div>
-        </div>
-
-        <div>
-          <label class="block text-xs font-semibold text-slate-600 mb-1">Tagline / Services Header</label>
-          <input name="tagline" value="${escapeHtml(s.tagline)}"
-            class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Location / Address</label>
-            <input name="location" value="${escapeHtml(s.location)}"
-              class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Tagline / Services Header</label>
+            <input name="tagline" ${!isAdmin() ? 'disabled' : ''} value="${escapeHtml(s.tagline)}"
+              class="w-full px-3.5 py-2 rounded-xl border border-slate-300 disabled:bg-slate-50 text-sm outline-none focus:border-emerald-500" />
           </div>
           <div>
-            <label class="block text-xs font-semibold text-slate-600 mb-1">Phone Number</label>
-            <input name="phone" value="${escapeHtml(s.phone)}"
-              class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Location / Address</label>
+            <input name="location" ${!isAdmin() ? 'disabled' : ''} value="${escapeHtml(s.location)}"
+              class="w-full px-3.5 py-2 rounded-xl border border-slate-300 disabled:bg-slate-50 text-sm outline-none focus:border-emerald-500" />
           </div>
         </div>
 
         <div class="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label class="block text-xs font-semibold text-emerald-900 mb-1">M-Pesa Type</label>
-            <select name="mpesa_type" class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white text-sm outline-none">
+            <select name="mpesa_type" ${!isAdmin() ? 'disabled' : ''} class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white disabled:bg-slate-50 text-sm outline-none">
               <option value="Till" ${s.mpesa_type === 'Till' ? 'selected' : ''}>Buy Goods Till</option>
               <option value="Paybill" ${s.mpesa_type === 'Paybill' ? 'selected' : ''}>Paybill</option>
               <option value="Send Money" ${s.mpesa_type === 'Send Money' ? 'selected' : ''}>Send Money</option>
@@ -1096,33 +1401,81 @@ function renderSettingsView(): string {
           </div>
           <div>
             <label class="block text-xs font-semibold text-emerald-900 mb-1">Till / Paybill / Phone</label>
-            <input name="mpesa_number" value="${escapeHtml(s.mpesa_number)}"
-              class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white text-sm outline-none" />
+            <input name="mpesa_number" ${!isAdmin() ? 'disabled' : ''} value="${escapeHtml(s.mpesa_number)}"
+              class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white disabled:bg-slate-50 text-sm outline-none" />
           </div>
           <div>
             <label class="block text-xs font-semibold text-emerald-900 mb-1">Account (If Paybill)</label>
-            <input name="mpesa_account" value="${escapeHtml(s.mpesa_account)}" placeholder="Optional"
-              class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white text-sm outline-none" />
+            <input name="mpesa_account" ${!isAdmin() ? 'disabled' : ''} value="${escapeHtml(s.mpesa_account)}" placeholder="Optional"
+              class="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white disabled:bg-slate-50 text-sm outline-none" />
           </div>
         </div>
 
         <div>
           <label class="block text-xs font-semibold text-slate-600 mb-1">Receipt Footer Message</label>
-          <input name="receipt_footer" value="${escapeHtml(s.receipt_footer)}"
-            class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
+          <input name="receipt_footer" ${!isAdmin() ? 'disabled' : ''} value="${escapeHtml(s.receipt_footer)}"
+            class="w-full px-3.5 py-2 rounded-xl border border-slate-300 disabled:bg-slate-50 text-sm outline-none focus:border-emerald-500" />
         </div>
 
-        <div class="pt-2 flex items-center justify-between">
-          <span class="text-xs text-slate-500">
-            Database Mode: <strong class="${isSupabaseConfigured ? 'text-emerald-700' : 'text-amber-700'}">${
-              isSupabaseConfigured ? 'Supabase PostgreSQL (Live)' : 'Local Browser Demo Mode'
-            }</strong>
-          </span>
-          <button type="submit" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-xl cursor-pointer">
-            Save Settings
-          </button>
-        </div>
+        ${
+          isAdmin()
+            ? `<div class="pt-1 flex justify-end">
+                 <button type="submit" class="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold rounded-xl cursor-pointer">
+                   Save Shop Settings
+                 </button>
+               </div>`
+            : ''
+        }
       </form>
+
+      <!-- Staff Roles Management (Admin Only) -->
+      ${
+        isAdmin()
+          ? `
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 space-y-3 shadow-xs">
+            <div>
+              <h3 class="font-bold text-slate-900">Staff Accounts &amp; Roles</h3>
+              <p class="text-xs text-slate-500">
+                Have new sales staff sign up via the login screen (<strong>Register Staff</strong>) — they automatically join as <strong>Sales Staff</strong> (locked prices, can restock &amp; generate low-stock order lists). You can change roles below.
+              </p>
+            </div>
+            <div class="overflow-x-auto border border-slate-200 rounded-xl">
+              <table class="w-full text-left text-sm">
+                <thead class="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                  <tr>
+                    <th class="px-4 py-2.5">Name</th>
+                    <th class="px-4 py-2.5">Email</th>
+                    <th class="px-4 py-2.5">Role</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${state.staffProfiles
+                    .map(
+                      (sp) => `
+                      <tr>
+                        <td class="px-4 py-2.5 font-semibold text-slate-900">
+                          ${escapeHtml(sp.full_name)}
+                          ${sp.id === state.userId ? '<span class="text-[11px] text-emerald-700 font-normal">(You)</span>' : ''}
+                        </td>
+                        <td class="px-4 py-2.5 text-xs text-slate-600">${escapeHtml(sp.email)}</td>
+                        <td class="px-4 py-2.5">
+                          <select data-staff-role="${sp.id}" ${sp.id === state.userId ? 'disabled' : ''}
+                            class="text-xs font-bold border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white disabled:bg-slate-50 outline-none focus:border-emerald-500">
+                            <option value="admin" ${sp.role === 'admin' ? 'selected' : ''}>Admin (Full Access)</option>
+                            <option value="staff" ${sp.role === 'staff' ? 'selected' : ''}>Sales Staff (No Price Edit)</option>
+                          </select>
+                        </td>
+                      </tr>
+                    `
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+          `
+          : ''
+      }
     </div>
   `;
 }
@@ -1133,10 +1486,141 @@ function renderSettingsView(): string {
 function renderModal(): string {
   if (!state.modal) return '';
 
+  if (state.modal.type === 'reorder_list') {
+    const lines = state.modal.lines;
+    const allProducts = state.catalog.filter((i) => i.item_type === 'product');
+    const availableToAdd = allProducts.filter((p) => !lines.some((l) => l.item.id === p.id));
+    const estCost = lines.reduce((s, l) => s + l.orderQty * l.item.cost_price, 0);
+
+    return `
+      <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]">
+          <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-amber-50/70">
+            <div>
+              <h3 class="font-bold text-slate-900 flex items-center gap-2">
+                <i data-lucide="clipboard-list" class="w-5 h-5 text-amber-600"></i>
+                <span>Low-Stock Restock Order List</span>
+              </h3>
+              <p class="text-xs text-slate-600">Review quantities below, then Print, Download CSV, or Copy for WhatsApp supplier ordering.</p>
+            </div>
+            <button data-close-modal class="p-1.5 rounded-lg hover:bg-amber-100 text-slate-500 cursor-pointer"><i data-lucide="x" class="w-4 h-4"></i></button>
+          </div>
+
+          <div class="p-5 overflow-y-auto space-y-4">
+            ${
+              availableToAdd.length > 0
+                ? `<div class="flex gap-2">
+                     <select id="reorder-add-select" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white outline-none">
+                       <option value="">+ Add another stock item to this order...</option>
+                       ${availableToAdd
+                         .map(
+                           (p) =>
+                             `<option value="${p.id}">${escapeHtml(p.name)} (${escapeHtml(p.sku)}) — In stock: ${p.stock_qty} ${escapeHtml(p.unit)}</option>`
+                         )
+                         .join('')}
+                     </select>
+                     <button id="reorder-add-btn" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer">Add</button>
+                   </div>`
+                : ''
+            }
+
+            ${
+              lines.length === 0
+                ? `<div class="p-8 text-center rounded-2xl border border-dashed border-slate-300 text-slate-500">
+                     <p class="font-semibold text-slate-700">All stationery stock levels are healthy!</p>
+                     <p class="text-xs mt-1">You can still add items manually using the dropdown above.</p>
+                   </div>`
+                : `<div class="border border-slate-200 rounded-xl overflow-hidden">
+                     <table class="w-full text-left text-sm">
+                       <thead class="bg-slate-50 border-b border-slate-200 text-xs text-slate-500 uppercase">
+                         <tr>
+                           <th class="px-3 py-2.5">Item</th>
+                           <th class="px-3 py-2.5 text-center">In Stock</th>
+                           <th class="px-3 py-2.5 text-center">Order Qty</th>
+                           ${isAdmin() ? `<th class="px-3 py-2.5 text-right">Est. Cost</th>` : ''}
+                           <th class="px-3 py-2.5"></th>
+                         </tr>
+                       </thead>
+                       <tbody class="divide-y divide-slate-100">
+                         ${lines
+                           .map(
+                             (l) => `
+                             <tr>
+                               <td class="px-3 py-2.5">
+                                 <div class="font-semibold text-slate-900">${escapeHtml(l.item.name)}</div>
+                                 <div class="text-[11px] text-slate-400 font-mono">${escapeHtml(l.item.sku)} &bull; min ${l.item.low_stock_threshold}</div>
+                               </td>
+                               <td class="px-3 py-2.5 text-center">
+                                 <span class="px-2 py-0.5 rounded-full text-xs font-bold ${
+                                   l.item.stock_qty === 0
+                                     ? 'bg-rose-100 text-rose-700'
+                                     : 'bg-amber-100 text-amber-800'
+                                 }">${l.item.stock_qty}</span>
+                               </td>
+                               <td class="px-3 py-2.5 text-center">
+                                 <div class="inline-flex items-center gap-1">
+                                   <input data-reorder-qty="${l.item.id}" type="number" min="1" value="${l.orderQty}"
+                                     class="w-16 px-2 py-1 text-center text-xs font-bold border border-slate-300 rounded-lg outline-none focus:border-amber-500" />
+                                   <span class="text-xs text-slate-500">${escapeHtml(l.item.unit)}</span>
+                                 </div>
+                               </td>
+                               ${
+                                 isAdmin()
+                                   ? `<td class="px-3 py-2.5 text-right text-xs font-semibold text-slate-700">${formatKES(
+                                       l.orderQty * l.item.cost_price
+                                     )}</td>`
+                                   : ''
+                               }
+                               <td class="px-3 py-2.5 text-right">
+                                 <button data-reorder-remove="${l.item.id}" class="p-1 text-slate-400 hover:text-rose-600 cursor-pointer">
+                                   <i data-lucide="x" class="w-4 h-4"></i>
+                                 </button>
+                               </td>
+                             </tr>
+                           `
+                           )
+                           .join('')}
+                       </tbody>
+                     </table>
+                   </div>
+                   ${
+                     isAdmin()
+                       ? `<div class="flex justify-between items-center text-sm font-bold text-slate-800 px-1">
+                            <span>Estimated Total Restock Cost</span>
+                            <span class="text-emerald-700">${formatKES(estCost)}</span>
+                          </div>`
+                       : ''
+                   }`
+            }
+          </div>
+
+          <div class="p-4 border-t border-slate-200 bg-slate-50 flex flex-wrap gap-2 justify-end">
+            <button id="reorder-whatsapp-btn" ${lines.length === 0 ? 'disabled' : ''}
+              class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+              <i data-lucide="copy" class="w-4 h-4"></i>
+              <span>Copy for WhatsApp</span>
+            </button>
+            <button id="reorder-csv-btn" ${lines.length === 0 ? 'disabled' : ''}
+              class="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 border border-slate-300 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+              <i data-lucide="download" class="w-4 h-4"></i>
+              <span>Download CSV</span>
+            </button>
+            <button id="reorder-print-btn" ${lines.length === 0 ? 'disabled' : ''}
+              class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+              <i data-lucide="printer" class="w-4 h-4"></i>
+              <span>Print Order List</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   if (state.modal.type === 'checkout') {
     const m = state.modal;
     const total = getCartTotal();
-    const cashRequired = m.method === 'cash' ? total : m.method === 'split' ? Math.max(0, total - m.mpesaAmount) : 0;
+    const cashRequired =
+      m.method === 'cash' ? total : m.method === 'split' ? Math.max(0, total - m.mpesaAmount) : 0;
     const change = m.method === 'cash' ? Math.max(0, m.cashTendered - total) : 0;
     const cashShort = m.method === 'cash' && m.cashTendered < total;
 
@@ -1157,7 +1641,6 @@ function renderModal(): string {
               <span class="text-2xl font-extrabold text-emerald-400">${formatKES(total)}</span>
             </div>
 
-            <!-- Payment Method Tabs -->
             <div class="grid grid-cols-3 gap-2">
               ${(['mpesa', 'cash', 'split'] as PaymentMethod[])
                 .map((pm) => {
@@ -1345,52 +1828,66 @@ function renderModal(): string {
 
   if (state.modal.type === 'item_form') {
     const it = state.modal.item;
+    const effectiveType = it?.item_type ?? state.modal.defaultType;
+    const isProduct = effectiveType === 'product';
+    const allowedCats = isProduct
+      ? CATEGORIES.filter((c) => c.key === 'stationery')
+      : CATEGORIES.filter((c) => c.key !== 'stationery');
+
     return `
       <div class="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
         <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg border border-slate-200 overflow-hidden">
           <div class="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-            <h3 class="font-bold text-slate-900">${it ? 'Edit Catalog Item' : 'New Service or Stationery Item'}</h3>
+            <h3 class="font-bold text-slate-900">${
+              it
+                ? isProduct
+                  ? 'Edit Stock Item'
+                  : 'Edit Service'
+                : isProduct
+                ? 'New Stationery Stock Item'
+                : 'New Cyber / Print / Design Service'
+            }</h3>
             <button data-close-modal class="p-1.5 rounded-lg hover:bg-slate-200 text-slate-500 cursor-pointer"><i data-lucide="x" class="w-4 h-4"></i></button>
           </div>
           <form id="item-form" class="p-5 space-y-3.5">
             <input type="hidden" name="id" value="${it?.id || ''}" />
+            <input type="hidden" name="item_type" value="${effectiveType}" />
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div class="sm:col-span-2">
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Name</label>
-                <input name="name" required value="${escapeHtml(it?.name || '')}" placeholder="e.g. A4 Rim / Color Print"
+                <input name="name" required value="${escapeHtml(it?.name || '')}" placeholder="${
+                  isProduct ? 'e.g. A4 Exercise Book (200 Pages)' : 'e.g. Color Printing (A4)'
+                }"
                   class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1">SKU</label>
-                <input name="sku" value="${escapeHtml(it?.sku || `SKU-${Math.floor(100 + Math.random() * 900)}`)}"
+                <input name="sku" value="${escapeHtml(
+                  it?.sku || `${isProduct ? 'STN' : 'SVC'}-${Math.floor(100 + Math.random() * 900)}`
+                )}"
                   class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono outline-none focus:border-emerald-500" />
               </div>
             </div>
 
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Department</label>
                 <select name="category" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">
-                  ${CATEGORIES.map(
-                    (c) => `<option value="${c.key}" ${it?.category === c.key ? 'selected' : ''}>${c.label}</option>`
-                  ).join('')}
-                </select>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1">Type</label>
-                <select name="item_type" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm bg-white">
-                  <option value="service" ${it?.item_type === 'service' ? 'selected' : ''}>Service (No Stock)</option>
-                  <option value="product" ${it?.item_type === 'product' ? 'selected' : ''}>Stationery (Track Stock)</option>
+                  ${allowedCats
+                    .map(
+                      (c) => `<option value="${c.key}" ${it?.category === c.key ? 'selected' : ''}>${c.label}</option>`
+                    )
+                    .join('')}
                 </select>
               </div>
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Unit</label>
-                <input name="unit" value="${escapeHtml(it?.unit || 'pcs')}" placeholder="page / pcs / set"
+                <input name="unit" value="${escapeHtml(it?.unit || (isProduct ? 'pcs' : 'service'))}" placeholder="page / pcs / set"
                   class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none" />
               </div>
             </div>
 
-            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div class="grid grid-cols-2 ${isProduct ? 'sm:grid-cols-4' : ''} gap-3">
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Selling (KSh)</label>
                 <input name="price" type="number" min="0" step="1" required value="${it?.price ?? 0}"
@@ -1401,26 +1898,26 @@ function renderModal(): string {
                 <input name="cost_price" type="number" min="0" step="1" value="${it?.cost_price ?? 0}"
                   class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
               </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1">Stock Qty</label>
-                <input name="stock_qty" type="number" min="0" value="${it?.stock_qty ?? 0}"
-                  class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-600 mb-1">Low Alert</label>
-                <input name="low_stock_threshold" type="number" min="0" value="${it?.low_stock_threshold ?? 5}"
-                  class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
-              </div>
+              ${
+                isProduct
+                  ? `<div>
+                       <label class="block text-xs font-semibold text-slate-600 mb-1">Stock Qty</label>
+                       <input name="stock_qty" type="number" min="0" value="${it?.stock_qty ?? 0}"
+                         class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
+                     </div>
+                     <div>
+                       <label class="block text-xs font-semibold text-slate-600 mb-1">Low Alert</label>
+                       <input name="low_stock_threshold" type="number" min="0" value="${it?.low_stock_threshold ?? 5}"
+                         class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm outline-none focus:border-emerald-500" />
+                     </div>`
+                  : `<input type="hidden" name="stock_qty" value="0" />
+                     <input type="hidden" name="low_stock_threshold" value="0" />`
+              }
             </div>
-
-            <label class="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
-              <input type="checkbox" name="allow_custom_price" ${it?.allow_custom_price ? 'checked' : ''} class="rounded text-emerald-600" />
-              <span>Variable pricing service (e.g. Graphics Design / Custom Typing)</span>
-            </label>
 
             <div class="flex justify-end gap-2 pt-2">
               <button type="button" data-close-modal class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-sm font-semibold cursor-pointer">Cancel</button>
-              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold cursor-pointer">Save Item</button>
+              <button type="submit" class="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold cursor-pointer">Save</button>
             </div>
           </form>
         </div>
@@ -1444,12 +1941,12 @@ function renderModal(): string {
               <div class="text-xs text-slate-500">Current Stock: <strong>${it.stock_qty} ${escapeHtml(it.unit)}</strong></div>
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-600 mb-1">Quantity to Add</label>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Quantity Received to Add</label>
               <input name="add_qty" type="number" min="1" value="10" required
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-base font-bold outline-none focus:border-emerald-500" />
             </div>
             <button type="submit" class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-sm cursor-pointer">
-              Update Stock
+              Add to Stock
             </button>
           </form>
         </div>
@@ -1571,10 +2068,12 @@ function render() {
     `;
   } else if (state.activeTab === 'pos') {
     body = renderPosView();
+  } else if (state.activeTab === 'services') {
+    body = renderServicesView();
+  } else if (state.activeTab === 'stock') {
+    body = renderStockView();
   } else if (state.activeTab === 'jobs') {
     body = renderJobsView();
-  } else if (state.activeTab === 'inventory') {
-    body = renderInventoryView();
   } else if (state.activeTab === 'reports') {
     body = renderReportsView();
   } else if (state.activeTab === 'settings') {
@@ -1606,11 +2105,14 @@ function bindAuthEvents() {
     const password = String(fd.get('password') || '');
     try {
       await repo.signIn(email, password);
-      state.isAuthenticated = true;
-      state.userEmail = email;
-      state.cashierName = localStorage.getItem('cyberpos_cashier_name') || email.split('@')[0];
-      await loadAllData();
-      showToast('Signed in to Supabase POS');
+      const session = await repo.getSession();
+      if (session && 'user' in session && session.user) {
+        state.userId = session.user.id;
+        state.userEmail = session.user.email || email;
+        state.isAuthenticated = true;
+        await loadAllData();
+        showToast(`Signed in as ${isAdmin() ? 'Admin' : 'Sales Staff'}`);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Sign-in failed', 'error');
     }
@@ -1627,7 +2129,7 @@ function bindAuthEvents() {
     }
     try {
       await repo.signUp(email, password);
-      showToast('Account created! Check your email or sign in now.', 'info');
+      showToast('Staff account created! Check email or sign in now.', 'info');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Registration failed', 'error');
     }
@@ -1649,7 +2151,15 @@ function bindEvents() {
     render();
   });
 
-  // POS Catalog Search & Categories
+  // POS Register
+  document.querySelectorAll<HTMLButtonElement>('[data-pos-group]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.posGroup = btn.dataset.posGroup as AppState['posGroup'];
+      state.selectedCategory = 'all';
+      render();
+    });
+  });
+
   const posSearch = document.getElementById('pos-search') as HTMLInputElement | null;
   posSearch?.addEventListener('input', () => {
     state.searchQuery = posSearch.value;
@@ -1674,11 +2184,12 @@ function bindEvents() {
   });
 
   document.getElementById('open-custom-service-btn')?.addEventListener('click', () => {
+    if (!isAdmin()) return;
     state.modal = { type: 'custom_service' };
     render();
   });
 
-  // Cart Actions
+  // Cart
   document.getElementById('clear-cart-btn')?.addEventListener('click', () => {
     state.cart = [];
     state.discount = 0;
@@ -1717,6 +2228,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLInputElement>('[data-price-input]').forEach((input) => {
     input.addEventListener('change', () => {
+      if (!isAdmin()) return;
       const line = state.cart.find((l) => l.lineId === input.dataset.priceInput);
       if (!line) return;
       line.unit_price = Math.max(0, Number(input.value) || 0);
@@ -1726,11 +2238,96 @@ function bindEvents() {
 
   const discountInput = document.getElementById('cart-discount') as HTMLInputElement | null;
   discountInput?.addEventListener('change', () => {
+    if (!isAdmin()) return;
     state.discount = Math.max(0, Number(discountInput.value) || 0);
     render();
   });
 
   document.getElementById('checkout-btn')?.addEventListener('click', openCheckoutModal);
+
+  // Services Tab
+  document.getElementById('open-service-form-btn')?.addEventListener('click', () => {
+    if (!isAdmin()) return;
+    state.modal = { type: 'item_form', defaultType: 'service' };
+    render();
+  });
+
+  const svcSearch = document.getElementById('service-search') as HTMLInputElement | null;
+  svcSearch?.addEventListener('input', () => {
+    state.serviceSearch = svcSearch.value;
+    render();
+    const next = document.getElementById('service-search') as HTMLInputElement | null;
+    next?.focus();
+    next?.setSelectionRange(next.value.length, next.value.length);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-svc-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.serviceCategoryFilter = btn.dataset.svcCat as CategoryKey | 'all';
+      render();
+    });
+  });
+
+  // Stock Tab
+  document.getElementById('open-stock-form-btn')?.addEventListener('click', () => {
+    if (!isAdmin()) return;
+    state.modal = { type: 'item_form', defaultType: 'product' };
+    render();
+  });
+
+  document.getElementById('open-reorder-list-btn')?.addEventListener('click', openReorderListModal);
+
+  const stockSearch = document.getElementById('stock-search') as HTMLInputElement | null;
+  stockSearch?.addEventListener('input', () => {
+    state.stockSearch = stockSearch.value;
+    render();
+    const next = document.getElementById('stock-search') as HTMLInputElement | null;
+    next?.focus();
+    next?.setSelectionRange(next.value.length, next.value.length);
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-stock-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.stockFilter = btn.dataset.stockFilter as AppState['stockFilter'];
+      render();
+    });
+  });
+
+  // Shared Edit / Delete / Restock buttons
+  document.querySelectorAll<HTMLButtonElement>('[data-edit-item]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!isAdmin()) return;
+      const item = state.catalog.find((i) => i.id === btn.dataset.editItem);
+      if (item) {
+        state.modal = { type: 'item_form', item, defaultType: item.item_type };
+        render();
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-restock-item]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const item = state.catalog.find((i) => i.id === btn.dataset.restockItem);
+      if (item) {
+        state.modal = { type: 'restock', item };
+        render();
+      }
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-delete-item]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!isAdmin()) return;
+      if (!confirm('Remove this item from the active catalog?')) return;
+      try {
+        await repo.deleteItem(btn.dataset.deleteItem!);
+        state.catalog = await repo.getCatalog();
+        showToast('Item removed', 'info');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to remove item', 'error');
+      }
+    });
+  });
 
   // Jobs Events
   document.getElementById('open-job-form-btn')?.addEventListener('click', () => {
@@ -1769,6 +2366,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLButtonElement>('[data-delete-job]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (!isAdmin()) return;
       if (!confirm('Delete this job order?')) return;
       try {
         await repo.deleteJobOrder(btn.dataset.deleteJob!);
@@ -1776,61 +2374,6 @@ function bindEvents() {
         showToast('Job order deleted', 'info');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Delete failed', 'error');
-      }
-    });
-  });
-
-  // Inventory Events
-  document.getElementById('open-item-form-btn')?.addEventListener('click', () => {
-    state.modal = { type: 'item_form' };
-    render();
-  });
-
-  const invSearch = document.getElementById('inv-search') as HTMLInputElement | null;
-  invSearch?.addEventListener('input', () => {
-    state.inventorySearch = invSearch.value;
-    render();
-    const next = document.getElementById('inv-search') as HTMLInputElement | null;
-    next?.focus();
-    next?.setSelectionRange(next.value.length, next.value.length);
-  });
-
-  document.querySelectorAll<HTMLButtonElement>('[data-inv-filter]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.inventoryFilter = btn.dataset.invFilter as AppState['inventoryFilter'];
-      render();
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>('[data-edit-item]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const item = state.catalog.find((i) => i.id === btn.dataset.editItem);
-      if (item) {
-        state.modal = { type: 'item_form', item };
-        render();
-      }
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>('[data-restock-item]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const item = state.catalog.find((i) => i.id === btn.dataset.restockItem);
-      if (item) {
-        state.modal = { type: 'restock', item };
-        render();
-      }
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>('[data-delete-item]').forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      if (!confirm('Remove this item from the active catalog?')) return;
-      try {
-        await repo.deleteItem(btn.dataset.deleteItem!);
-        state.catalog = await repo.getCatalog();
-        showToast('Item removed', 'info');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to remove item', 'error');
       }
     });
   });
@@ -1876,6 +2419,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLButtonElement>('[data-void-sale]').forEach((btn) => {
     btn.addEventListener('click', async () => {
+      if (!isAdmin()) return;
       const sale = state.sales.find((s) => s.id === btn.dataset.voidSale);
       if (!sale) return;
       if (!confirm(`Void receipt ${sale.receipt_no}? Stationery stock will be restored.`)) return;
@@ -1891,15 +2435,36 @@ function bindEvents() {
     });
   });
 
-  // Settings Form
+  // Settings & Roles Events
+  document.querySelectorAll<HTMLButtonElement>('[data-demo-role]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.userRole = btn.dataset.demoRole as UserRole;
+      showToast(`Switched demo role to ${isAdmin() ? 'Admin' : 'Sales Staff'}`, 'info');
+    });
+  });
+
+  const profileForm = document.getElementById('profile-name-form') as HTMLFormElement | null;
+  profileForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(profileForm);
+    const name = String(fd.get('cashier_name') || '').trim();
+    if (!name) return;
+    try {
+      await repo.updateOwnProfileName(state.userId, name);
+      state.cashierName = name;
+      localStorage.setItem('cyberpos_cashier_name', name);
+      state.staffProfiles = await repo.getStaffProfiles();
+      showToast('Display name updated');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Update failed', 'error');
+    }
+  });
+
   const settingsForm = document.getElementById('settings-form') as HTMLFormElement | null;
   settingsForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!isAdmin()) return;
     const fd = new FormData(settingsForm);
-    const cashier = String(fd.get('cashier_name') || 'Admin').trim();
-    state.cashierName = cashier;
-    localStorage.setItem('cyberpos_cashier_name', cashier);
-
     const updated: ShopSettings = {
       id: state.settings.id,
       shop_name: String(fd.get('shop_name') || '').trim(),
@@ -1919,6 +2484,21 @@ function bindEvents() {
     }
   });
 
+  document.querySelectorAll<HTMLSelectElement>('[data-staff-role]').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      if (!isAdmin()) return;
+      const targetId = sel.dataset.staffRole!;
+      const role = sel.value as UserRole;
+      try {
+        await repo.updateStaffRole(targetId, role);
+        state.staffProfiles = await repo.getStaffProfiles();
+        showToast(`Updated staff role to ${role === 'admin' ? 'Admin' : 'Sales Staff'}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Role update failed', 'error');
+      }
+    });
+  });
+
   // Modal Close
   document.querySelectorAll('[data-close-modal]').forEach((el) => {
     el.addEventListener('click', () => {
@@ -1926,6 +2506,65 @@ function bindEvents() {
       render();
     });
   });
+
+  // Reorder List Modal Bindings
+  if (state.modal?.type === 'reorder_list') {
+    const modalRef = state.modal;
+
+    document.getElementById('reorder-add-btn')?.addEventListener('click', () => {
+      const sel = document.getElementById('reorder-add-select') as HTMLSelectElement | null;
+      const itemId = sel?.value;
+      if (!itemId) return;
+      const item = state.catalog.find((i) => i.id === itemId);
+      if (item && !modalRef.lines.some((l) => l.item.id === item.id)) {
+        modalRef.lines.push({
+          item,
+          orderQty: Math.max(item.low_stock_threshold * 2 - item.stock_qty, 10),
+        });
+        render();
+      }
+    });
+
+    document.querySelectorAll<HTMLInputElement>('[data-reorder-qty]').forEach((input) => {
+      input.addEventListener('change', () => {
+        const line = modalRef.lines.find((l) => l.item.id === input.dataset.reorderQty);
+        if (line) {
+          line.orderQty = Math.max(1, Number(input.value) || 1);
+          render();
+        }
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-reorder-remove]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        modalRef.lines = modalRef.lines.filter((l) => l.item.id !== btn.dataset.reorderRemove);
+        render();
+      });
+    });
+
+    document.getElementById('reorder-whatsapp-btn')?.addEventListener('click', async () => {
+      const text = formatReorderWhatsAppText(
+        modalRef.lines,
+        state.settings.shop_name,
+        state.cashierName
+      );
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('Order list copied! Ready to paste in WhatsApp.');
+      } catch {
+        showToast('Could not copy automatically. Use Print or CSV.', 'error');
+      }
+    });
+
+    document.getElementById('reorder-csv-btn')?.addEventListener('click', () => {
+      exportReorderListCSV(modalRef.lines, state.settings.shop_name);
+      showToast('Restock order CSV downloaded');
+    });
+
+    document.getElementById('reorder-print-btn')?.addEventListener('click', () => {
+      printReorderList(modalRef.lines, state.settings, state.cashierName, isAdmin());
+    });
+  }
 
   // Checkout Modal Bindings
   if (state.modal?.type === 'checkout') {
@@ -1982,10 +2621,10 @@ function bindEvents() {
 
     const finalizeSale = async (shouldPrint: boolean) => {
       const subtotal = getCartSubtotal();
+      const appliedDiscount = isAdmin() ? state.discount : 0;
       const cashAmount =
         m.method === 'cash' ? total : m.method === 'split' ? Math.max(0, total - m.mpesaAmount) : 0;
-      const mpesaAmount =
-        m.method === 'mpesa' ? total : m.method === 'split' ? m.mpesaAmount : 0;
+      const mpesaAmount = m.method === 'mpesa' ? total : m.method === 'split' ? m.mpesaAmount : 0;
       const amountTendered = m.method === 'cash' ? m.cashTendered : cashAmount;
       const changeGiven = m.method === 'cash' ? Math.max(0, m.cashTendered - total) : 0;
 
@@ -1995,7 +2634,7 @@ function bindEvents() {
           customer_name: m.customerName.trim() || undefined,
           customer_phone: m.customerPhone.trim() || undefined,
           subtotal,
-          discount: state.discount,
+          discount: appliedDiscount,
           total,
           payment_method: m.method,
           cash_amount: cashAmount,
@@ -2043,6 +2682,7 @@ function bindEvents() {
   const customForm = document.getElementById('custom-service-form') as HTMLFormElement | null;
   customForm?.addEventListener('submit', (e) => {
     e.preventDefault();
+    if (!isAdmin()) return;
     const fd = new FormData(customForm);
     addCustomLineToCart(
       String(fd.get('name') || 'Custom Service').trim(),
@@ -2060,10 +2700,11 @@ function bindEvents() {
     }
   });
 
-  // Item Form
+  // Item Form (Admin Only)
   const itemForm = document.getElementById('item-form') as HTMLFormElement | null;
   itemForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!isAdmin()) return;
     const fd = new FormData(itemForm);
     const id = String(fd.get('id') || '').trim() || undefined;
     try {
@@ -2078,18 +2719,18 @@ function bindEvents() {
         unit: String(fd.get('unit') || 'pcs').trim(),
         stock_qty: Number(fd.get('stock_qty') || 0),
         low_stock_threshold: Number(fd.get('low_stock_threshold') || 5),
-        allow_custom_price: fd.get('allow_custom_price') === 'on',
+        allow_custom_price: false,
         is_active: true,
       });
       state.catalog = await repo.getCatalog();
       state.modal = null;
-      showToast(id ? 'Item updated' : 'Item added to catalog');
+      showToast(id ? 'Updated successfully' : 'Added successfully');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Save failed', 'error');
     }
   });
 
-  // Restock Form
+  // Restock Form (Both Admin & Sales Staff)
   const restockForm = document.getElementById('restock-form') as HTMLFormElement | null;
   restockForm?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2101,7 +2742,7 @@ function bindEvents() {
       await repo.restockItem(id, qty);
       state.catalog = await repo.getCatalog();
       state.modal = null;
-      showToast(`Added +${qty} to stock`);
+      showToast(`Restocked +${qty} units`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Restock failed', 'error');
     }
@@ -2134,5 +2775,4 @@ function bindEvents() {
   });
 }
 
-// Start the app
 bootstrap();

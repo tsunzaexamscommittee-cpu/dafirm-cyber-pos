@@ -1,4 +1,4 @@
-import type { Sale, ShopSettings } from './types';
+import type { ReorderLine, Sale, ShopSettings } from './types';
 import { escapeHtml, formatDateTime, formatKES } from './utils';
 
 export function renderReceiptHtml(sale: Sale, settings: ShopSettings): string {
@@ -115,5 +115,87 @@ export function printReceipt(sale: Sale, settings: ShopSettings): void {
   const container = document.getElementById('receipt-print-area');
   if (!container) return;
   container.innerHTML = renderReceiptHtml(sale, settings);
+  window.print();
+}
+
+export function renderReorderListHtml(
+  lines: ReorderLine[],
+  settings: ShopSettings,
+  requestedBy: string,
+  includeCosts: boolean
+): string {
+  const totalUnits = lines.reduce((s, l) => s + l.orderQty, 0);
+  const estTotal = lines.reduce((s, l) => s + l.orderQty * l.item.cost_price, 0);
+
+  const rows = lines
+    .map(
+      (l, idx) => `
+      <tr style="border-bottom:1px dashed #ccc;">
+        <td style="padding:4px 0; vertical-align:top;">
+          <div style="font-weight:700;">${idx + 1}. ${escapeHtml(l.item.name)}</div>
+          <div style="font-size:10px; color:#333;">SKU: ${escapeHtml(l.item.sku)} | In Stock: ${l.item.stock_qty}</div>
+        </td>
+        <td style="padding:4px 0; text-align:right; vertical-align:top; white-space:nowrap; font-weight:700;">
+          ${l.orderQty} ${escapeHtml(l.item.unit)}
+          ${
+            includeCosts && l.item.cost_price > 0
+              ? `<div style="font-size:10px; font-weight:400;">~${formatKES(l.orderQty * l.item.cost_price)}</div>`
+              : ''
+          }
+        </td>
+      </tr>`
+    )
+    .join('');
+
+  return `
+    <div style="width:100%; max-width:300px; margin:0 auto; font-family:'Courier New', Courier, monospace; font-size:12px; color:#000;">
+      <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:8px; margin-bottom:8px;">
+        <div style="font-size:15px; font-weight:700; text-transform:uppercase;">${escapeHtml(settings.shop_name)}</div>
+        <div style="font-size:12px; font-weight:700; margin-top:4px;">LOW-STOCK RESTOCK ORDER</div>
+        <div style="font-size:11px; margin-top:2px;">${escapeHtml(settings.location)} | ${escapeHtml(settings.phone)}</div>
+      </div>
+
+      <div style="font-size:11px; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:8px;">
+        <div><strong>Date:</strong> ${formatDateTime(new Date().toISOString())}</div>
+        <div><strong>Prepared By:</strong> ${escapeHtml(requestedBy)}</div>
+        <div><strong>Items to Order:</strong> ${lines.length} (${totalUnits} total units)</div>
+      </div>
+
+      <table style="width:100%; border-collapse:collapse; margin-bottom:8px;">
+        <thead>
+          <tr style="border-bottom:1px solid #000; font-size:11px;">
+            <th style="text-align:left; padding-bottom:4px;">Item</th>
+            <th style="text-align:right; padding-bottom:4px;">Order Qty</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rows}
+        </tbody>
+      </table>
+
+      ${
+        includeCosts
+          ? `<div style="border-top:1px dashed #000; padding-top:6px; display:flex; justify-content:space-between; font-weight:700;">
+               <span>Est. Buying Cost:</span>
+               <span>${formatKES(estTotal)}</span>
+             </div>`
+          : ''
+      }
+      <div style="text-align:center; border-top:1px dashed #000; margin-top:10px; padding-top:6px; font-size:10px;">
+        Approved By: _______________________
+      </div>
+    </div>
+  `;
+}
+
+export function printReorderList(
+  lines: ReorderLine[],
+  settings: ShopSettings,
+  requestedBy: string,
+  includeCosts: boolean
+): void {
+  const container = document.getElementById('receipt-print-area');
+  if (!container) return;
+  container.innerHTML = renderReorderListHtml(lines, settings, requestedBy, includeCosts);
   window.print();
 }
