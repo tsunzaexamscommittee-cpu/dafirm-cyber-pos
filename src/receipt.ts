@@ -145,27 +145,21 @@ export function renderReorderListHtml(
   lines: ReorderLine[],
   settings: ShopSettings,
   requestedBy: string,
-  includeCosts: boolean
+  _includeCosts: boolean
 ): string {
   const totalUnits = lines.reduce((s, l) => s + l.orderQty, 0);
-  const estTotal = lines.reduce((s, l) => s + l.orderQty * l.item.cost_price, 0);
 
   const rows = lines
     .map(
       (l, idx) => `
-      <tr style="border-bottom:1px solid #e2e8f0; background:${idx % 2 === 1 ? '#f8fafc' : '#ffffff'};">
-        <td style="padding:8px 6px; text-align:center;">${idx + 1}</td>
-        <td style="padding:8px 6px; font-family:monospace; font-weight:700;">${escapeHtml(l.item.sku || '—')}</td>
-        <td style="padding:8px 6px; font-weight:600; color:#0f172a;">${escapeHtml(l.item.name)}</td>
-        <td style="padding:8px 6px; text-align:center;">${l.item.stock_qty} ${escapeHtml(l.item.unit)}</td>
-        <td style="padding:8px 6px; text-align:center;">${l.item.low_stock_threshold}</td>
-        <td style="padding:8px 6px; text-align:center; font-weight:800; color:#0b3d91;">${l.orderQty} ${escapeHtml(l.item.unit)}</td>
-        ${
-          includeCosts
-            ? `<td style="padding:8px 6px; text-align:right;">${formatKES(l.item.cost_price)}</td>
-               <td style="padding:8px 6px; text-align:right; font-weight:700;">${formatKES(l.orderQty * l.item.cost_price)}</td>`
-            : ''
-        }
+      <tr style="border-bottom:1px solid #cbd5e1; background:${idx % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+        <td style="padding:8px 6px; text-align:center; border:1px solid #cbd5e1;">${idx + 1}</td>
+        <td style="padding:8px 6px; font-family:monospace; font-weight:700; border:1px solid #cbd5e1;">${escapeHtml(l.item.sku || '—')}</td>
+        <td style="padding:8px 6px; font-weight:600; color:#0f172a; border:1px solid #cbd5e1;">${escapeHtml(l.item.name)}</td>
+        <td style="padding:8px 6px; text-align:center; border:1px solid #cbd5e1;">${escapeHtml(l.item.unit)}</td>
+        <td style="padding:8px 6px; text-align:center; font-weight:800; color:#0b3d91; border:1px solid #cbd5e1;">${l.orderQty}</td>
+        <td style="padding:8px 6px; text-align:right; border:1px solid #cbd5e1; min-width:110px;">&nbsp;</td>
+        <td style="padding:8px 6px; text-align:right; border:1px solid #cbd5e1; min-width:95px;">&nbsp;</td>
       </tr>`
     )
     .join('');
@@ -194,18 +188,13 @@ export function renderReorderListHtml(
       <table style="width:100%; border-collapse:collapse; font-size:11.5px; margin-bottom:18px;">
         <thead>
           <tr style="background:#0b3d91; color:#ffffff;">
-            <th style="padding:8px 6px; text-align:center;">#</th>
-            <th style="padding:8px 6px; text-align:left;">SKU</th>
-            <th style="padding:8px 6px; text-align:left;">Item Description</th>
-            <th style="padding:8px 6px; text-align:center;">In Stock</th>
-            <th style="padding:8px 6px; text-align:center;">Min</th>
-            <th style="padding:8px 6px; text-align:center;">Order Qty</th>
-            ${
-              includeCosts
-                ? `<th style="padding:8px 6px; text-align:right;">Unit Cost</th>
-                   <th style="padding:8px 6px; text-align:right;">Est. Total</th>`
-                : ''
-            }
+            <th style="padding:8px 6px; text-align:center; border:1px solid #0b3d91;">#</th>
+            <th style="padding:8px 6px; text-align:left; border:1px solid #0b3d91;">SKU</th>
+            <th style="padding:8px 6px; text-align:left; border:1px solid #0b3d91;">Item Description</th>
+            <th style="padding:8px 6px; text-align:center; border:1px solid #0b3d91;">Unit</th>
+            <th style="padding:8px 6px; text-align:center; border:1px solid #0b3d91;">Order Qty</th>
+            <th style="padding:8px 6px; text-align:right; border:1px solid #0b3d91;">Supplier's Price (KSh)</th>
+            <th style="padding:8px 6px; text-align:right; border:1px solid #0b3d91;">Total (KSh)</th>
           </tr>
         </thead>
         <tbody>
@@ -216,22 +205,18 @@ export function renderReorderListHtml(
       <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:36px;">
         <div style="font-size:11px; color:#475569; max-width:340px;">
           <div style="font-weight:700; color:#0f172a; margin-bottom:4px;">Supplier / Delivery Notes:</div>
-          Please confirm item availability and current wholesale pricing before dispatch.
+          Please fill in your current unit prices and totals above and confirm availability before dispatch.
         </div>
-        <div style="min-width:230px; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; font-size:12px;">
+        <div style="min-width:240px; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; font-size:12px;">
           <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
             <span>Total Line Items:</span><strong>${lines.length}</strong>
           </div>
           <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
             <span>Total Units:</span><strong>${totalUnits}</strong>
           </div>
-          ${
-            includeCosts
-              ? `<div style="display:flex; justify-content:space-between; border-top:1px solid #cbd5e1; padding-top:6px; margin-top:6px; font-size:13px; font-weight:800; color:#0b3d91;">
-                   <span>Est. Total Cost:</span><span>${formatKES(estTotal)}</span>
-                 </div>`
-              : ''
-          }
+          <div style="display:flex; justify-content:space-between; border-top:1px solid #cbd5e1; padding-top:6px; margin-top:6px; font-size:12.5px; font-weight:800; color:#0b3d91;">
+            <span>Grand Total (KSh):</span><span>______________</span>
+          </div>
         </div>
       </div>
 

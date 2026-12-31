@@ -117,42 +117,28 @@ export async function exportReorderListPDF(
   doc.setLineWidth(0.4);
   doc.line(marginX, dividerY, pageWidth - marginX, dividerY);
 
-  // 3. Structured Portrait A4 Table
+  // 3. Structured Portrait A4 Supplier Order Table
   const totalUnits = lines.reduce((sum, l) => sum + l.orderQty, 0);
-  const estTotalCost = lines.reduce((sum, l) => sum + l.orderQty * l.item.cost_price, 0);
 
-  const head = includeCosts
-    ? [['#', 'SKU', 'Item Description', 'In Stock', 'Min Level', 'Order Qty', 'Est. Unit Cost', 'Est. Total']]
-    : [['#', 'SKU', 'Item Description', 'Unit', 'In Stock', 'Min Level', 'Order Qty']];
+  const head = [
+    ['#', 'SKU', 'Item Description', 'Unit', 'Order Qty', "Supplier's Price (KSh)", 'Total (KSh)'],
+  ];
 
-  const body = lines.map((l, idx) =>
-    includeCosts
-      ? [
-          String(idx + 1),
-          l.item.sku || '—',
-          l.item.name,
-          `${l.item.stock_qty} ${l.item.unit}`,
-          String(l.item.low_stock_threshold),
-          `${l.orderQty} ${l.item.unit}`,
-          formatKES(l.item.cost_price),
-          formatKES(l.orderQty * l.item.cost_price),
-        ]
-      : [
-          String(idx + 1),
-          l.item.sku || '—',
-          l.item.name,
-          l.item.unit,
-          String(l.item.stock_qty),
-          String(l.item.low_stock_threshold),
-          `${l.orderQty} ${l.item.unit}`,
-        ]
-  );
+  const body = lines.map((l, idx) => [
+    String(idx + 1),
+    l.item.sku || '—',
+    l.item.name,
+    l.item.unit,
+    `${l.orderQty}`,
+    '',
+    '',
+  ]);
 
   autoTable(doc, {
     startY: dividerY + 5,
     head,
     body,
-    theme: 'striped',
+    theme: 'grid',
     margin: { left: marginX, right: marginX, bottom: 36 },
     headStyles: {
       fillColor: [11, 61, 145],
@@ -160,36 +146,27 @@ export async function exportReorderListPDF(
       fontStyle: 'bold',
       fontSize: 8.5,
       halign: 'left',
-      cellPadding: 3,
+      cellPadding: 3.2,
     },
     bodyStyles: {
-      fontSize: 8.5,
+      fontSize: 9,
       textColor: [30, 41, 59],
-      cellPadding: 2.8,
+      cellPadding: 3.5,
+      lineColor: [203, 213, 225],
+      lineWidth: 0.25,
     },
     alternateRowStyles: {
       fillColor: [248, 250, 252],
     },
-    columnStyles: includeCosts
-      ? {
-          0: { halign: 'center', cellWidth: 9 },
-          1: { fontStyle: 'bold', cellWidth: 20 },
-          2: { cellWidth: 'auto' },
-          3: { halign: 'center', cellWidth: 20 },
-          4: { halign: 'center', cellWidth: 16 },
-          5: { halign: 'center', fontStyle: 'bold', cellWidth: 22, textColor: [11, 61, 145] },
-          6: { halign: 'right', cellWidth: 24 },
-          7: { halign: 'right', fontStyle: 'bold', cellWidth: 26 },
-        }
-      : {
-          0: { halign: 'center', cellWidth: 10 },
-          1: { fontStyle: 'bold', cellWidth: 24 },
-          2: { cellWidth: 'auto' },
-          3: { halign: 'center', cellWidth: 18 },
-          4: { halign: 'center', cellWidth: 20 },
-          5: { halign: 'center', cellWidth: 20 },
-          6: { halign: 'center', fontStyle: 'bold', cellWidth: 28, textColor: [11, 61, 145] },
-        },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 10 },
+      1: { fontStyle: 'bold', cellWidth: 22 },
+      2: { cellWidth: 'auto' },
+      3: { halign: 'center', cellWidth: 16 },
+      4: { halign: 'center', fontStyle: 'bold', cellWidth: 20, textColor: [11, 61, 145] },
+      5: { halign: 'right', cellWidth: 36 },
+      6: { halign: 'right', cellWidth: 28 },
+    },
   });
 
   // 4. Summary Box below table
@@ -200,9 +177,9 @@ export async function exportReorderListPDF(
     summaryY = 20;
   }
 
-  const boxW = 84;
+  const boxW = 86;
   const boxX = pageWidth - marginX - boxW;
-  const boxH = includeCosts ? 26 : 19;
+  const boxH = 26;
 
   doc.setFillColor(241, 245, 249);
   doc.setDrawColor(203, 213, 225);
@@ -217,14 +194,13 @@ export async function exportReorderListPDF(
   doc.text('Total Units to Order:', boxX + 4, summaryY + 13);
   doc.text(`${totalUnits}`, boxX + boxW - 4, summaryY + 13, { align: 'right' });
 
-  if (includeCosts) {
-    doc.setDrawColor(203, 213, 225);
-    doc.line(boxX + 4, summaryY + 16, boxX + boxW - 4, summaryY + 16);
-    doc.setFontSize(9.5);
-    doc.setTextColor(11, 61, 145);
-    doc.text('Est. Total Cost:', boxX + 4, summaryY + 22);
-    doc.text(formatKES(estTotalCost), boxX + boxW - 4, summaryY + 22, { align: 'right' });
-  }
+  doc.setDrawColor(203, 213, 225);
+  doc.line(boxX + 4, summaryY + 16, boxX + boxW - 4, summaryY + 16);
+  doc.setFontSize(9);
+  doc.setTextColor(11, 61, 145);
+  doc.text('Grand Total (KSh):', boxX + 4, summaryY + 22);
+  doc.setFont('helvetica', 'normal');
+  doc.text('________________', boxX + boxW - 4, summaryY + 22, { align: 'right' });
 
   // Left side Supplier Notes box
   doc.setFontSize(8.5);
