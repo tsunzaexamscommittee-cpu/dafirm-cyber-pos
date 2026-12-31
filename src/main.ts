@@ -331,20 +331,16 @@ function renderAuthScreen(): string {
             <input name="password" type="password" required minlength="6" placeholder="••••••••"
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none text-sm" />
           </div>
-          <div class="flex gap-2 pt-2">
+          <div class="pt-2">
             <button type="submit"
-              class="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-xl transition cursor-pointer">
+              class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-xl transition cursor-pointer">
               Sign In
-            </button>
-            <button type="button" id="auth-signup-btn"
-              class="px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold py-2.5 rounded-xl transition cursor-pointer text-sm">
-              Register Staff
             </button>
           </div>
         </form>
 
         <p class="text-xs text-slate-500 mt-5 leading-relaxed">
-          The first registered account becomes <strong>Admin</strong>. Additional accounts automatically join as <strong>Sales Staff</strong> (Admin can change roles in Settings).
+          Authorized staff only. Contact your shop Admin if you need login credentials.
         </p>
       </div>
     </div>
@@ -1436,7 +1432,7 @@ function renderSettingsView(): string {
             <div>
               <h3 class="font-bold text-slate-900">Staff Accounts &amp; Roles</h3>
               <p class="text-xs text-slate-500">
-                Have new sales staff sign up via the login screen (<strong>Register Staff</strong>) — they automatically join as <strong>Sales Staff</strong> (locked prices, can restock &amp; generate low-stock order lists). You can change roles below.
+                Manage roles for your shop staff below. <strong>Sales Staff</strong> have locked prices and can restock items &amp; generate low-stock order lists.
               </p>
             </div>
             <div class="overflow-x-auto border border-slate-200 rounded-xl">
@@ -2102,7 +2098,6 @@ function normalizeLoginIdentifier(raw: string): string {
 
 function bindAuthEvents() {
   const form = document.getElementById('auth-form') as HTMLFormElement | null;
-  const signupBtn = document.getElementById('auth-signup-btn');
 
   form?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2121,23 +2116,6 @@ function bindAuthEvents() {
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Sign-in failed', 'error');
-    }
-  });
-
-  signupBtn?.addEventListener('click', async () => {
-    if (!form) return;
-    const fd = new FormData(form);
-    const email = normalizeLoginIdentifier(String(fd.get('email') || ''));
-    const password = String(fd.get('password') || '');
-    if (!email || password.length < 6) {
-      showToast('Enter a valid username/email and password (6+ chars).', 'error');
-      return;
-    }
-    try {
-      await repo.signUp(email, password);
-      showToast('Staff account created! Check email or sign in now.', 'info');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Registration failed', 'error');
     }
   });
 }
