@@ -322,8 +322,8 @@ function renderAuthScreen(): string {
 
         <form id="auth-form" class="space-y-4">
           <div>
-            <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Staff Email</label>
-            <input name="email" type="email" required placeholder="cashier@yourcyber.co.ke"
+            <label class="block text-xs font-semibold text-slate-600 uppercase mb-1">Username or Email</label>
+            <input name="email" type="text" required placeholder="e.g. cashier or admin@yourcyber.co.ke"
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 outline-none text-sm" />
           </div>
           <div>
@@ -2094,6 +2094,12 @@ function render() {
 // ============================================================================
 // Event Binding
 // ============================================================================
+function normalizeLoginIdentifier(raw: string): string {
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned) return '';
+  return cleaned.includes('@') ? cleaned : `${cleaned}@dafirmcyber.co.ke`;
+}
+
 function bindAuthEvents() {
   const form = document.getElementById('auth-form') as HTMLFormElement | null;
   const signupBtn = document.getElementById('auth-signup-btn');
@@ -2101,7 +2107,7 @@ function bindAuthEvents() {
   form?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(form);
-    const email = String(fd.get('email') || '').trim();
+    const email = normalizeLoginIdentifier(String(fd.get('email') || ''));
     const password = String(fd.get('password') || '');
     try {
       await repo.signIn(email, password);
@@ -2121,10 +2127,10 @@ function bindAuthEvents() {
   signupBtn?.addEventListener('click', async () => {
     if (!form) return;
     const fd = new FormData(form);
-    const email = String(fd.get('email') || '').trim();
+    const email = normalizeLoginIdentifier(String(fd.get('email') || ''));
     const password = String(fd.get('password') || '');
     if (!email || password.length < 6) {
-      showToast('Enter a valid email and password (6+ chars).', 'error');
+      showToast('Enter a valid username/email and password (6+ chars).', 'error');
       return;
     }
     try {
