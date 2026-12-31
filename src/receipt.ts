@@ -136,6 +136,7 @@ export function renderReceiptHtml(sale: Sale, settings: ShopSettings): string {
 export function printReceipt(sale: Sale, settings: ShopSettings): void {
   const container = document.getElementById('receipt-print-area');
   if (!container) return;
+  document.body.classList.remove('print-a4');
   container.innerHTML = renderReceiptHtml(sale, settings);
   triggerPrintAfterImages(container);
 }
@@ -152,44 +153,59 @@ export function renderReorderListHtml(
   const rows = lines
     .map(
       (l, idx) => `
-      <tr style="border-bottom:1px dashed #ccc;">
-        <td style="padding:4px 0; vertical-align:top;">
-          <div style="font-weight:700;">${idx + 1}. ${escapeHtml(l.item.name)}</div>
-          <div style="font-size:10px; color:#333;">SKU: ${escapeHtml(l.item.sku)} | In Stock: ${l.item.stock_qty}</div>
-        </td>
-        <td style="padding:4px 0; text-align:right; vertical-align:top; white-space:nowrap; font-weight:700;">
-          ${l.orderQty} ${escapeHtml(l.item.unit)}
-          ${
-            includeCosts && l.item.cost_price > 0
-              ? `<div style="font-size:10px; font-weight:400;">~${formatKES(l.orderQty * l.item.cost_price)}</div>`
-              : ''
-          }
-        </td>
+      <tr style="border-bottom:1px solid #e2e8f0; background:${idx % 2 === 1 ? '#f8fafc' : '#ffffff'};">
+        <td style="padding:8px 6px; text-align:center;">${idx + 1}</td>
+        <td style="padding:8px 6px; font-family:monospace; font-weight:700;">${escapeHtml(l.item.sku || '—')}</td>
+        <td style="padding:8px 6px; font-weight:600; color:#0f172a;">${escapeHtml(l.item.name)}</td>
+        <td style="padding:8px 6px; text-align:center;">${l.item.stock_qty} ${escapeHtml(l.item.unit)}</td>
+        <td style="padding:8px 6px; text-align:center;">${l.item.low_stock_threshold}</td>
+        <td style="padding:8px 6px; text-align:center; font-weight:800; color:#0b3d91;">${l.orderQty} ${escapeHtml(l.item.unit)}</td>
+        ${
+          includeCosts
+            ? `<td style="padding:8px 6px; text-align:right;">${formatKES(l.item.cost_price)}</td>
+               <td style="padding:8px 6px; text-align:right; font-weight:700;">${formatKES(l.orderQty * l.item.cost_price)}</td>`
+            : ''
+        }
       </tr>`
     )
     .join('');
 
   return `
-    <div style="width:100%; max-width:300px; margin:0 auto; font-family:'Courier New', Courier, monospace; font-size:12px; color:#000;">
-      <div style="text-align:center; border-bottom:1px dashed #000; padding-bottom:8px; margin-bottom:8px;">
-        <img src="${LOGO_URL}" alt="${escapeHtml(settings.shop_name)} Logo"
-          style="max-width:170px; max-height:68px; width:auto; height:auto; object-fit:contain; margin:0 auto 6px; display:block;" />
-        <div style="font-size:14px; font-weight:700; text-transform:uppercase;">${escapeHtml(settings.shop_name)}</div>
-        <div style="font-size:12px; font-weight:700; margin-top:4px; padding:2px 6px; border:1px solid #000; display:inline-block;">STOCK ORDER DOCUMENT</div>
-        <div style="font-size:11px; margin-top:4px;">${escapeHtml(settings.location)} | ${escapeHtml(settings.phone)}</div>
+    <div style="width:100%; max-width:740px; margin:0 auto; font-family:Inter, Arial, sans-serif; color:#0f172a;">
+      <div style="height:5px; background:linear-gradient(90deg, #00b4d8 0%, #0b3d91 55%, #f95738 100%); margin-bottom:16px;"></div>
+
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:1px solid #cbd5e1; padding-bottom:14px; margin-bottom:16px;">
+        <div>
+          <img src="${LOGO_URL}" alt="${escapeHtml(settings.shop_name)} Logo"
+            style="max-width:190px; max-height:72px; width:auto; height:auto; object-fit:contain; display:block; margin-bottom:8px;" />
+          <div style="font-size:15px; font-weight:800; text-transform:uppercase;">${escapeHtml(settings.shop_name)}</div>
+          <div style="font-size:11px; color:#475569; margin-top:2px;">${escapeHtml(settings.location)} &bull; Tel: ${escapeHtml(settings.phone)}</div>
+        </div>
+        <div style="text-align:right;">
+          <div style="display:inline-block; background:#0b3d91; color:#fff; font-weight:800; font-size:13px; padding:6px 14px; border-radius:6px; letter-spacing:0.5px;">STOCK ORDER LIST</div>
+          <div style="font-size:11px; color:#334155; margin-top:10px; line-height:1.6;">
+            <div><strong>Date:</strong> ${formatDateTime(new Date().toISOString())}</div>
+            <div><strong>Prepared By:</strong> ${escapeHtml(requestedBy)}</div>
+            <div><strong>Total Items:</strong> ${lines.length} (${totalUnits} units)</div>
+          </div>
+        </div>
       </div>
 
-      <div style="font-size:11px; border-bottom:1px dashed #000; padding-bottom:6px; margin-bottom:8px;">
-        <div><strong>Date:</strong> ${formatDateTime(new Date().toISOString())}</div>
-        <div><strong>Prepared By:</strong> ${escapeHtml(requestedBy)}</div>
-        <div><strong>Items to Order:</strong> ${lines.length} (${totalUnits} total units)</div>
-      </div>
-
-      <table style="width:100%; border-collapse:collapse; margin-bottom:8px;">
+      <table style="width:100%; border-collapse:collapse; font-size:11.5px; margin-bottom:18px;">
         <thead>
-          <tr style="border-bottom:1px solid #000; font-size:11px;">
-            <th style="text-align:left; padding-bottom:4px;">Item</th>
-            <th style="text-align:right; padding-bottom:4px;">Order Qty</th>
+          <tr style="background:#0b3d91; color:#ffffff;">
+            <th style="padding:8px 6px; text-align:center;">#</th>
+            <th style="padding:8px 6px; text-align:left;">SKU</th>
+            <th style="padding:8px 6px; text-align:left;">Item Description</th>
+            <th style="padding:8px 6px; text-align:center;">In Stock</th>
+            <th style="padding:8px 6px; text-align:center;">Min</th>
+            <th style="padding:8px 6px; text-align:center;">Order Qty</th>
+            ${
+              includeCosts
+                ? `<th style="padding:8px 6px; text-align:right;">Unit Cost</th>
+                   <th style="padding:8px 6px; text-align:right;">Est. Total</th>`
+                : ''
+            }
           </tr>
         </thead>
         <tbody>
@@ -197,16 +213,32 @@ export function renderReorderListHtml(
         </tbody>
       </table>
 
-      ${
-        includeCosts
-          ? `<div style="border-top:1px dashed #000; padding-top:6px; display:flex; justify-content:space-between; font-weight:700;">
-               <span>Est. Buying Cost:</span>
-               <span>${formatKES(estTotal)}</span>
-             </div>`
-          : ''
-      }
-      <div style="text-align:center; border-top:1px dashed #000; margin-top:10px; padding-top:6px; font-size:10px;">
-        Approved By: _______________________
+      <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:16px; margin-bottom:36px;">
+        <div style="font-size:11px; color:#475569; max-width:340px;">
+          <div style="font-weight:700; color:#0f172a; margin-bottom:4px;">Supplier / Delivery Notes:</div>
+          Please confirm item availability and current wholesale pricing before dispatch.
+        </div>
+        <div style="min-width:230px; background:#f1f5f9; border:1px solid #cbd5e1; border-radius:8px; padding:10px 14px; font-size:12px;">
+          <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+            <span>Total Line Items:</span><strong>${lines.length}</strong>
+          </div>
+          <div style="display:flex; justify-content:space-between; margin-bottom:4px;">
+            <span>Total Units:</span><strong>${totalUnits}</strong>
+          </div>
+          ${
+            includeCosts
+              ? `<div style="display:flex; justify-content:space-between; border-top:1px solid #cbd5e1; padding-top:6px; margin-top:6px; font-size:13px; font-weight:800; color:#0b3d91;">
+                   <span>Est. Total Cost:</span><span>${formatKES(estTotal)}</span>
+                 </div>`
+              : ''
+          }
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:24px; margin-top:40px; font-size:11px; color:#475569;">
+        <div style="border-top:1px solid #94a3b8; padding-top:6px;">Prepared By (Staff)</div>
+        <div style="border-top:1px solid #94a3b8; padding-top:6px;">Approved By (Admin)</div>
+        <div style="border-top:1px solid #94a3b8; padding-top:6px;">Received / Supplier</div>
       </div>
     </div>
   `;
@@ -220,6 +252,14 @@ export function printReorderList(
 ): void {
   const container = document.getElementById('receipt-print-area');
   if (!container) return;
+  document.body.classList.add('print-a4');
   container.innerHTML = renderReorderListHtml(lines, settings, requestedBy, includeCosts);
+  window.addEventListener(
+    'afterprint',
+    () => {
+      document.body.classList.remove('print-a4');
+    },
+    { once: true }
+  );
   triggerPrintAfterImages(container);
 }

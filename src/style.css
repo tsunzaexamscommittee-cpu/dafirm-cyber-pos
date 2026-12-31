@@ -26,11 +26,15 @@
   background: #94a3b8;
 }
 
-/* Thermal 80mm Receipt & Order Document Print Styles */
+/* Thermal 80mm Receipt Print Styles (Default) + Portrait A4 Order Document Mode */
 @media print {
   @page {
     size: 80mm auto;
     margin: 4mm;
+  }
+  @page a4portrait {
+    size: A4 portrait;
+    margin: 12mm;
   }
   body {
     background: #ffffff !important;
@@ -47,7 +51,15 @@
     line-height: 1.35;
     color: #000;
   }
-  #receipt-print-area img {
+  body.print-a4 #receipt-print-area {
+    page: a4portrait;
+    width: 100% !important;
+    max-width: 186mm !important;
+    font-family: 'Inter', Arial, Helvetica, sans-serif !important;
+    font-size: 11px !important;
+    line-height: 1.45 !important;
+  }
+  #receipt-print-area * {
     print-color-adjust: exact;
     -webkit-print-color-adjust: exact;
   }

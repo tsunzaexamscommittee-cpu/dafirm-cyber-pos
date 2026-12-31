@@ -33,6 +33,7 @@ import {
   formatReorderWhatsAppText,
 } from './utils';
 import { printReceipt, printReorderList, renderReceiptHtml } from './receipt';
+import { exportReorderListPDF } from './orderPdf';
 import { renderAdminReportsView, renderBillsView } from './reportsView';
 
 type TabKey = 'pos' | 'jobs' | 'services' | 'stock' | 'bills' | 'reports' | 'settings';
@@ -1418,19 +1419,24 @@ function renderModal(): string {
 
           <div class="p-4 border-t border-slate-200 bg-slate-50 flex flex-wrap gap-2 justify-end">
             <button id="reorder-whatsapp-btn" ${lines.length === 0 ? 'disabled' : ''}
-              class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+              class="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
               <i data-lucide="copy" class="w-4 h-4"></i>
               <span>Copy for WhatsApp</span>
             </button>
             <button id="reorder-csv-btn" ${lines.length === 0 ? 'disabled' : ''}
-              class="px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 border border-slate-300 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+              class="px-3.5 py-2.5 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 border border-slate-300 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
               <i data-lucide="download" class="w-4 h-4"></i>
-              <span>Download CSV</span>
+              <span>CSV</span>
             </button>
             <button id="reorder-print-btn" ${lines.length === 0 ? 'disabled' : ''}
-              class="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+              class="px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:bg-slate-300 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
               <i data-lucide="printer" class="w-4 h-4"></i>
-              <span>Print Order List</span>
+              <span>Print A4</span>
+            </button>
+            <button id="reorder-pdf-btn" ${lines.length === 0 ? 'disabled' : ''}
+              class="px-4 py-2.5 rounded-xl bg-gradient-to-r from-blue-700 to-sky-600 hover:from-blue-800 hover:to-sky-700 disabled:from-slate-300 disabled:to-slate-300 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm cursor-pointer">
+              <i data-lucide="file-down" class="w-4 h-4"></i>
+              <span>Export PDF (A4)</span>
             </button>
           </div>
         </div>
@@ -2525,6 +2531,15 @@ function bindEvents() {
 
     document.getElementById('reorder-print-btn')?.addEventListener('click', () => {
       printReorderList(modalRef.lines, state.settings, state.cashierName, isAdmin());
+    });
+
+    document.getElementById('reorder-pdf-btn')?.addEventListener('click', async () => {
+      try {
+        await exportReorderListPDF(modalRef.lines, state.settings, state.cashierName, isAdmin());
+        showToast('Portrait A4 Stock Order PDF exported');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'PDF export failed', 'error');
+      }
     });
   }
 
